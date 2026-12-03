@@ -144,6 +144,7 @@ fn ut_038_unknown_code_is_internal_and_preserved() {
         details: None,
         recovery: None,
         requires_fresh_snapshot: false,
+        extra: Default::default(),
     };
     assert_eq!(error.category(), ErrorCategory::Internal);
     let env = Envelope::failure("status", error, Disposition::UNKNOWN_UNSAFE);
@@ -241,6 +242,7 @@ fn ctr_102_unknown_code_downgrades() {
         details: None,
         recovery: None,
         requires_fresh_snapshot: false,
+        extra: Default::default(),
     };
     assert_eq!(error.category(), ErrorCategory::Internal);
     let env = Envelope::failure("status", error, Disposition::UNKNOWN_UNSAFE);

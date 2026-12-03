@@ -1,9 +1,11 @@
 //! Long-lived desktop host: state root, IPC, dispatch, lifecycle.
 
+pub mod artifacts;
 pub mod audit;
 pub mod cancel;
 pub mod dispatch;
 pub mod gc;
+pub mod handlers;
 pub mod idempotency;
 pub mod invoke;
 pub mod ipc;

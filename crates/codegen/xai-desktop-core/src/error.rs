@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +240,9 @@ pub struct DesktopError {
     pub recovery: Option<String>,
     #[serde(default)]
     pub requires_fresh_snapshot: bool,
+    /// Unknown error fields from a newer producer are preserved (CTR-034).
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, Value>,
 }
 
 impl DesktopError {
@@ -249,6 +253,7 @@ impl DesktopError {
             details: None,
             recovery: Some(code.recovery().to_owned()),
             requires_fresh_snapshot: false,
+            extra: BTreeMap::new(),
         }
     }
 
@@ -387,6 +392,7 @@ mod tests {
             details: Some(json!({"x": 1})),
             recovery: None,
             requires_fresh_snapshot: false,
+            extra: BTreeMap::new(),
         };
         assert_eq!(err.category(), ErrorCategory::Internal);
         assert!(!err.retryable());

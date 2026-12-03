@@ -1,6 +1,12 @@
 //! Registration, listing and search over the desktop tool catalog.
 
+pub mod core;
+pub mod events;
 pub mod input;
+pub mod interaction;
+pub mod observation;
+pub mod registry;
+pub mod runtime;
 
 use crate::families::{
     access_kind, desktop_tool_kind, tool_kind, tool_namespace, DesktopAccessKind, DesktopToolKind,
@@ -10,7 +16,8 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use xai_desktop_core::ids::ToolName;
 use xai_desktop_core::policy::ToolPolicy;
-use xai_desktop_core::registry::{self, ListContext, Registry, SearchHit, SearchQuery, ToolSpec};
+use xai_desktop_core::registry as core_registry;
+use xai_desktop_core::registry::{ListContext, Registry, SearchHit, SearchQuery, ToolSpec};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RegisteredTool {
@@ -84,7 +91,7 @@ impl ToolCatalog {
     }
 
     pub fn list(&self, ctx: &ListContext, policy: &dyn ToolPolicy) -> Vec<&RegisteredTool> {
-        registry::listed(ctx, policy)
+        core_registry::listed(ctx, policy)
             .into_iter()
             .filter_map(|spec| self.tools.get(spec.name))
             .collect()
@@ -96,7 +103,7 @@ impl ToolCatalog {
         ctx: &ListContext,
         policy: &dyn ToolPolicy,
     ) -> Result<Vec<SearchHit>, xai_desktop_core::error::DesktopError> {
-        registry::search(query, ctx, policy).map_err(|message| {
+        core_registry::search(query, ctx, policy).map_err(|message| {
             xai_desktop_core::error::DesktopError::new(
                 xai_desktop_core::error::DesktopErrorCode::InvalidArgs,
                 message,
@@ -118,7 +125,7 @@ pub fn register_all() -> ToolCatalog {
 }
 
 pub fn should_list(spec: &ToolSpec, ctx: &ListContext, policy: &dyn ToolPolicy) -> bool {
-    registry::should_list(spec, ctx, policy)
+    core_registry::should_list(spec, ctx, policy)
 }
 
 pub fn tool_kind_for(name: &str) -> Option<ToolKind> {

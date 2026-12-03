@@ -22,6 +22,7 @@ mod config_layers;
 pub mod config_override;
 mod config_requirements;
 pub mod deserialize;
+pub mod desktop;
 mod display_refresh;
 mod distribution;
 pub mod effective_config;

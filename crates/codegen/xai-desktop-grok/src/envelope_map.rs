@@ -268,6 +268,44 @@ mod tests {
         );
     }
 
+    // CTR-034: unknown fields and future error codes degrade safely while the
+    // original envelope remains available in `raw`.
+    #[test]
+    fn ctr_034_unknown_fields_and_codes_degrade_with_raw_preserved() {
+        let raw = r#"{
+            "version":"2.7",
+            "ok":false,
+            "command":"desktop_click",
+            "error":{
+                "code":"BRAND_NEW",
+                "message":"future backend error",
+                "future_error_field":{"kept":true}
+            },
+            "disposition":{"delivery":"unknown","retry":"unsafe"},
+            "future_envelope_field":{"nested":[1,2,3]}
+        }"#;
+        let envelope = Envelope::from_json(raw).expect("v2.7 envelope must parse");
+        assert_eq!(
+            DesktopErrorCode::from_code("BRAND_NEW").map(DesktopErrorCode::category),
+            None,
+            "BRAND_NEW must stay unknown to this contract version"
+        );
+
+        let result = map_envelope(envelope);
+        assert!(result.is_error);
+        assert_eq!(result.error_code(), Some("BRAND_NEW"));
+        assert_eq!(
+            result.error.as_ref().unwrap()["message"],
+            "future backend error"
+        );
+        let raw = result.raw.expect("raw envelope must be retained");
+        assert_eq!(raw["future_envelope_field"]["nested"][2], 3);
+        assert_eq!(
+            raw["error"]["future_error_field"]["kept"], true,
+            "unknown error fields stay available to the caller"
+        );
+    }
+
     #[test]
     fn text_truncation_reports_flag_and_path() {
         let result = truncated_text("abcdefghij", 4, Some("/tmp/out.txt"));

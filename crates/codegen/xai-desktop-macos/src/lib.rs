@@ -10,6 +10,7 @@ pub mod apps;
 pub mod capture;
 pub mod helper;
 pub mod image;
+pub mod input;
 pub mod lifecycle;
 pub mod notifications;
 pub mod observer;

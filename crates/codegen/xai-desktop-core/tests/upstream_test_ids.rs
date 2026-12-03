@@ -154,6 +154,7 @@ fn ut_038_unknown_code_is_internal() {
         details: None,
         recovery: None,
         requires_fresh_snapshot: false,
+        extra: Default::default(),
     };
     assert_eq!(err.category(), ErrorCategory::Internal);
 }

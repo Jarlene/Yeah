@@ -7,6 +7,7 @@ pub mod envelope;
 pub mod error;
 pub mod hub;
 pub mod ids;
+pub mod output;
 pub mod path;
 pub mod policy;
 pub mod registry;
