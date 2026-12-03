@@ -1842,7 +1842,7 @@ mod tests {
     }
 
     #[test]
-    fn concurrency_limit_rejects_without_queueing() {
+    fn it_061_concurrency_limit_rejects_without_queueing() {
         let (mut host, root, token, nonce) = host("concurrency", Platform::Macos);
         initialize(&mut host, &token, &nonce);
         host.set_inflight_for_test(DEFAULT_MAX_CONCURRENCY);
@@ -1866,7 +1866,7 @@ mod tests {
     }
 
     #[test]
-    fn cancel_before_delivery_returns_timeout_and_never_executes() {
+    fn it_063_cancel_before_delivery_returns_timeout_and_never_executes() {
         let (mut host, root, token, nonce) = host("cancel", Platform::Macos);
         initialize(&mut host, &token, &nonce);
         host.begin_request_for_test(RequestId::parse("req-9").unwrap());

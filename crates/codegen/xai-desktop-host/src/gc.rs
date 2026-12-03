@@ -163,4 +163,30 @@ mod tests {
             vec![name]
         );
     }
+
+    // RT-002: 100 GC rounds leave no orphaned ended sessions and never delete
+    // the active session.
+    #[test]
+    fn rt_002_hundred_gc_rounds_leave_no_orphans() {
+        use xai_desktop_core::ids::{AgentId, SessionId};
+        use xai_desktop_core::session::SessionStatus;
+
+        let mut store = SessionStore::new();
+        let agent = AgentId::parse("agent-rt002").unwrap();
+        let active = SessionId::parse("sess-active").unwrap();
+        store.start(active.clone(), agent.clone(), None).unwrap();
+        for i in 0..100 {
+            let id = SessionId::parse(&format!("ended_{i:03}")).unwrap();
+            store.start(id.clone(), agent.clone(), None).unwrap();
+            store.end(&id).unwrap();
+        }
+
+        for round in 0..100 {
+            let report = store.gc(false);
+            assert!(report.errors.is_empty());
+            assert_eq!(report.deleted.len(), if round == 0 { 100 } else { 0 });
+            assert!(store.is_active(&active), "active session was collected");
+        }
+        assert!(store.list(Some(SessionStatus::Ended), 100).is_empty());
+    }
 }
