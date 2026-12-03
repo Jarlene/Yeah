@@ -8,14 +8,49 @@ use xai_desktop_platform::traits::{
     WindowInfo,
 };
 
+/// CTR-203: the fault catalogue frozen in the interface design (§14).
+///
+/// The eight classes cover the seven failure families required by the card:
+/// timeout, permission, platform, oversized tree/message, stale ref, host
+/// crash and slow dependency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
-    Timeout,
-    ActionFailed,
+    Timeout { after_ms: u64 },
     PermissionDenied,
-    AppUnresponsive,
-    NotSupported,
-    Delay(u64),
+    PlatformUnsupported,
+    TreeTooLarge { bytes: u64 },
+    StaleRef,
+    HostCrash,
+    MessageTooLarge,
+    Slow { delay_ms: u64 },
+}
+
+impl Fault {
+    pub const ALL: [Fault; 8] = [
+        Fault::Timeout { after_ms: 10 },
+        Fault::PermissionDenied,
+        Fault::PlatformUnsupported,
+        Fault::TreeTooLarge {
+            bytes: 2 * 1024 * 1024,
+        },
+        Fault::StaleRef,
+        Fault::HostCrash,
+        Fault::MessageTooLarge,
+        Fault::Slow { delay_ms: 1 },
+    ];
+
+    pub fn class(self) -> &'static str {
+        match self {
+            Fault::Timeout { .. } => "timeout",
+            Fault::PermissionDenied => "permission_denied",
+            Fault::PlatformUnsupported => "platform_unsupported",
+            Fault::TreeTooLarge { .. } => "tree_too_large",
+            Fault::StaleRef => "stale_ref",
+            Fault::HostCrash => "host_crash",
+            Fault::MessageTooLarge => "message_too_large",
+            Fault::Slow { .. } => "slow",
+        }
+    }
 }
 
 pub struct MockPlatform {
@@ -53,19 +88,25 @@ impl MockPlatform {
         };
         match fault {
             None => Ok(()),
-            Some(Fault::Timeout) => Err(PlatformError::Timeout("injected timeout")),
-            Some(Fault::ActionFailed) => {
-                Err(PlatformError::Internal("injected action failure".into()))
-            }
+            Some(Fault::Timeout { .. }) => Err(PlatformError::Timeout("injected timeout")),
             Some(Fault::PermissionDenied) => {
                 Err(PlatformError::PermissionDenied("injected denial"))
             }
-            Some(Fault::AppUnresponsive) => Err(PlatformError::Unresponsive(
-                "injected unresponsive app".into(),
-            )),
-            Some(Fault::NotSupported) => Err(PlatformError::NotSupported("injected unsupported")),
-            Some(Fault::Delay(ms)) => {
-                std::thread::sleep(std::time::Duration::from_millis(ms));
+            Some(Fault::PlatformUnsupported) => {
+                Err(PlatformError::NotSupported("injected unsupported"))
+            }
+            Some(Fault::TreeTooLarge { bytes }) => Err(PlatformError::Internal(format!(
+                "injected TREE_TOO_LARGE ({bytes} bytes)"
+            ))),
+            Some(Fault::StaleRef) => {
+                Err(PlatformError::ElementNotFound("injected stale ref".into()))
+            }
+            Some(Fault::HostCrash) => Err(PlatformError::Internal("injected host crash".into())),
+            Some(Fault::MessageTooLarge) => {
+                Err(PlatformError::Internal("injected MESSAGE_TOO_LARGE".into()))
+            }
+            Some(Fault::Slow { delay_ms }) => {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
                 Ok(())
             }
         }
@@ -128,7 +169,7 @@ mod tests {
     #[test]
     fn faults_are_consumed_in_order() {
         let mock = MockPlatform::new(Platform::Macos);
-        mock.inject(Fault::Timeout);
+        mock.inject(Fault::Timeout { after_ms: 10 });
         mock.inject(Fault::PermissionDenied);
         assert!(matches!(
             mock.observe(None, None),
@@ -145,11 +186,35 @@ mod tests {
     #[test]
     fn fault_injection_does_not_change_platform_matrix() {
         let mock = MockPlatform::new(Platform::LinuxWayland);
-        mock.inject(Fault::NotSupported);
+        mock.inject(Fault::PlatformUnsupported);
         assert!(mock.observe(None, None).is_err());
         assert!(matches!(
             mock.act(&SemanticAction::Press { key: "a".into() }),
             Err(PlatformError::NotSupported(_))
         ));
+    }
+
+    // CTR-203: every frozen fault class is injectable and observable.
+    #[test]
+    fn ctr_203_fault_catalogue_covers_all_classes() {
+        let classes: Vec<_> = Fault::ALL.iter().map(|fault| fault.class()).collect();
+        assert_eq!(classes.len(), 8);
+        assert_eq!(
+            classes
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            8
+        );
+        for fault in Fault::ALL {
+            let mock = MockPlatform::new(Platform::Macos);
+            mock.inject(fault);
+            let result = mock.observe(None, None);
+            if matches!(fault, Fault::Slow { .. }) {
+                assert!(result.is_ok(), "slow is a delay, not a failure");
+            } else {
+                assert!(result.is_err(), "{} must fail", fault.class());
+            }
+        }
     }
 }

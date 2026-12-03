@@ -610,9 +610,7 @@ pub fn spawn_permission_manager_with_pin(
                             ("agent_message".to_owned(), Some(subagent_id.clone()))
                         }
                         AccessKind::Tool(name) => ("tool".to_owned(), Some(name.clone())),
-                        AccessKind::Desktop(kind) => {
-                            (format!("desktop:{}", kind.as_str()), None)
-                        }
+                        AccessKind::Desktop(kind) => (format!("desktop:{}", kind.as_str()), None),
                     };
 
                     let denials = std::cell::Cell::new(DenialCounters {

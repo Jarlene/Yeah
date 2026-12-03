@@ -13485,6 +13485,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "serde_yaml",
  "sha2 0.10.9",
 ]
 
@@ -13502,6 +13503,18 @@ dependencies = [
 name = "xai-desktop-host"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "xai-desktop-core",
+ "xai-desktop-platform",
+]
+
+[[package]]
+name = "xai-desktop-macos"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -15709,6 +15722,13 @@ name = "xmlwriter"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "serde_yaml",
+]
 
 [[package]]
 name = "xz2"

@@ -9,8 +9,12 @@ use crate::schema_generated::{ArgSchema, ARG_SCHEMAS};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const USABLE_FAMILY_COUNT: usize = 57;
-pub const USABLE_TOOL_NAME_COUNT: usize = 66;
+pub mod generated {
+    include!(concat!(env!("OUT_DIR"), "/contract_generated.rs"));
+}
+
+pub const USABLE_FAMILY_COUNT: usize = generated::CONTRACT_USABLE_FAMILY_COUNT;
+pub const USABLE_TOOL_NAME_COUNT: usize = generated::CONTRACT_USABLE_TOOL_NAME_COUNT;
 pub const GROUP_COUNT: usize = 12;
 
 pub const MAX_CONCURRENCY: usize = 8;
@@ -74,11 +78,16 @@ pub struct ContractReport {
 impl ContractReport {
     pub fn matches_contract(&self) -> bool {
         self.families == FAMILY_COUNT
+            && self.families == generated::CONTRACT_FAMILY_COUNT
             && self.usable_families == USABLE_FAMILY_COUNT
             && self.reserved_families == RESERVED_FAMILY_COUNT
+            && self.reserved_families == generated::CONTRACT_RESERVED_FAMILY_COUNT
             && self.tool_names == TOOL_NAME_COUNT
+            && self.tool_names == generated::CONTRACT_TOOL_NAME_COUNT
             && self.usable_tool_names == USABLE_TOOL_NAME_COUNT
+            && self.usable_tool_names == generated::CONTRACT_USABLE_TOOL_NAME_COUNT
             && self.core_tools == CORE_TOOL_COUNT
+            && self.core_tools == generated::CONTRACT_CORE_TOOL_COUNT
             && self.groups == GROUP_COUNT
     }
 }

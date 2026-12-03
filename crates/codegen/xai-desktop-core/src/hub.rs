@@ -3,6 +3,57 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// CTR-150: the registration object carries exactly these eight fields.
+pub const HUB_REGISTRATION_FIELDS: [&str; 8] = [
+    "server_id",
+    "display_name",
+    "transport",
+    "tools",
+    "principal",
+    "session",
+    "scopes",
+    "tenant",
+];
+
+/// CTR-151: remote sessions must define authentication, reconnect, isolation
+/// and cancellation semantics before they can be enabled.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HubAuth {
+    None,
+    MutualTls,
+}
+
+impl HubAuth {
+    pub fn is_remote(self) -> bool {
+        matches!(self, HubAuth::MutualTls)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HubReconnect {
+    pub max_attempts: u32,
+    pub backoff_ms: u64,
+    pub resumable: bool,
+}
+
+pub const DEFAULT_RECONNECT: HubReconnect = HubReconnect {
+    max_attempts: 3,
+    backoff_ms: 500,
+    resumable: true,
+};
+
+/// CTR-151/CTR-152: isolation scopes cannot be relaxed for a remote session.
+pub const HUB_ISOLATION_SCOPES: [&str; 4] = ["tenant", "session", "ref", "snapshot"];
+
+/// CTR-153: P2 metrics are defined but P0 never depends on them.
+pub const HUB_METRIC_NAMES: [&str; 4] = [
+    "registrations_total",
+    "active_sessions",
+    "rejected_registrations_total",
+    "cancellations_total",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HubTransport {
@@ -97,6 +148,29 @@ impl HubRegistration {
             self.session.as_str(),
         )
     }
+
+    /// CTR-151: a remote registration is only complete when it also declares
+    /// how it authenticates and how it reconnects.
+    pub fn remote_requirements(&self) -> Option<HubRemoteRequirements> {
+        if self.transport == HubTransport::RemoteTls {
+            Some(HubRemoteRequirements {
+                auth: HubAuth::MutualTls,
+                reconnect: DEFAULT_RECONNECT,
+                isolation: HUB_ISOLATION_SCOPES,
+                cancel: "propagate within 1000 ms, release within 3000 ms",
+            })
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HubRemoteRequirements {
+    pub auth: HubAuth,
+    pub reconnect: HubReconnect,
+    pub isolation: [&'static str; 4],
+    pub cancel: &'static str,
 }
 
 #[cfg(test)]
@@ -154,5 +228,75 @@ mod tests {
         assert_eq!(reg.isolation_key(), ("t-1", "session-1"));
         reg.tenant = None;
         assert_eq!(reg.isolation_key(), ("local", "session-1"));
+    }
+
+    // CTR-150: all eight registration fields are present and serialise under
+    // their frozen names.
+    #[test]
+    fn ctr_150_hub_registration_fields_are_complete() {
+        let value = serde_json::to_value(valid()).unwrap();
+        let object = value.as_object().unwrap();
+        assert_eq!(object.len(), HUB_REGISTRATION_FIELDS.len());
+        for field in HUB_REGISTRATION_FIELDS {
+            assert!(object.contains_key(field), "missing hub field {field}");
+        }
+        assert_eq!(
+            serde_json::from_value::<HubRegistration>(value).unwrap(),
+            valid()
+        );
+    }
+
+    // CTR-151: remote registrations carry auth/reconnect/isolation/cancel.
+    #[test]
+    fn ctr_151_remote_session_semantics_are_defined() {
+        assert!(
+            valid().remote_requirements().is_none(),
+            "local has no remote contract"
+        );
+        let mut remote = valid();
+        remote.transport = HubTransport::RemoteTls;
+        remote.tenant = Some("tenant-a".into());
+        let req = remote.remote_requirements().expect("remote contract");
+        assert!(req.auth.is_remote());
+        assert_eq!(req.reconnect.max_attempts, 3);
+        assert!(req.reconnect.resumable);
+        assert_eq!(req.isolation, HUB_ISOLATION_SCOPES);
+        assert!(req.cancel.contains("1000"));
+        assert!(remote.validate(HubPolicy::default()).is_empty());
+    }
+
+    // CTR-152: local masking and multi-tenant isolation keys are deterministic.
+    #[test]
+    fn ctr_152_local_masking_and_tenant_isolation_are_deterministic() {
+        let mut first = valid();
+        first.tenant = Some("tenant-a".into());
+        let mut second = valid();
+        second.tenant = Some("tenant-b".into());
+        assert_ne!(first.isolation_key().0, second.isolation_key().0);
+        // A local registration is masked under the literal "local" tenant.
+        let local = valid();
+        assert_eq!(local.isolation_key().0, "local");
+        // Remote registrations without a tenant are rejected, never merged.
+        let mut missing = valid();
+        missing.transport = HubTransport::RemoteTls;
+        let fields: Vec<_> = missing
+            .validate(HubPolicy::default())
+            .into_iter()
+            .map(|v| v.field)
+            .collect();
+        assert!(fields.contains(&"tenant"));
+    }
+
+    // CTR-153: metrics/trace names are frozen and P0 must not depend on Hub.
+    #[test]
+    fn ctr_153_metrics_are_declared_but_disabled_in_p0() {
+        assert_eq!(HUB_METRIC_NAMES.len(), 4);
+        assert!(HUB_METRIC_NAMES.contains(&"cancellations_total"));
+        assert_eq!(
+            HubPolicy::default(),
+            HubPolicy {
+                enabled_in_p0: false
+            }
+        );
     }
 }

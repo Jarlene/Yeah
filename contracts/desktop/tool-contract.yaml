@@ -1,0 +1,2189 @@
+# Frozen desktop tool contract (pure YAML; parsed only at build time).
+# Source: COS-1965 TR3 tool-contract, v1.4.0 upstream baseline.
+apiVersion: desktop-tool-contract/v1
+kind: ToolContract
+metadata:
+  name: grok-build-desktop-tools
+  contractVersion: 1.0.0
+  stage: TR3
+  status: delivered
+  updated: "2026-12-03"
+  envelopeVersion: "2.7"
+  upstream:
+    project: vercel-labs/agent-desktop
+    tag: v1.4.0
+    baselineNote: "main 分支不作为发布基线；仅 v1.4.0 tag 进入 vendor"
+  owner: grok-build computer-use
+  sources:
+    - nodes/02-系统需求-86480f78/系统需求规格说明书.md
+    - nodes/03-方案设计-48b5a91a/01-总体设计说明书.md
+    - nodes/03-方案设计-48b5a91a/02-接口与契约设计.md
+
+spec:
+  counts:
+    families: 61
+    usableFamilies: 57
+    reservedFamilies: 4
+    toolNames: 70
+    usableToolNames: 66
+    coreTools: 15
+
+  naming:
+    prefix: "desktop_"
+    transform: "family 中的 '-' 替换为 '_'；子命令追加 '_<subcommand>'"
+    pattern: "^desktop_[a-z0-9_]+$"
+    reservedNames:
+      - desktop_key_down
+      - desktop_key_up
+      - desktop_mouse_down
+      - desktop_mouse_up
+
+  toolKinds:
+    kind: "ToolKind::Desktop"
+    namespace: "ToolNamespace::Desktop"
+    derivation: "defaultByGroup[group]，familyOverrides[family] 优先"
+    defaultByGroup:
+      app_window: Window
+      observation: Observe
+      interaction: Act
+      scroll: Act
+      keyboard: Act
+      mouse: Act
+      notifications: Utility
+      clipboard: Utility
+      wait: Utility
+      system: Observe
+      sandbox: Sandbox
+      batch: Batch
+    familyOverrides:
+      launch: Launch
+      close-app: Launch
+      session: Session
+      skills: Utility
+
+  limits:
+    maxConcurrency: 8
+    concurrencyRejectMs: 100
+    messageBytes: 4194304
+    refmapBytes: 1048576
+    textOutputBytes: 262144
+    snapshotsPerSession: 128
+    snapshotsAfterPrune: 96
+    batchItems: 32
+    waitDefaultMs: 30000
+    waitMaxMs: 600000
+    observeTimeoutMs: 10000
+    actTimeoutMs: 10000
+    cancelPropagationMs: 1000
+    cancelReleaseMs: 3000
+    hostRestartBudgetMs: 30000
+    idleExitSeconds: 600
+
+  platforms:
+    macos:
+      minVersion: "13.0"
+      architectures: [x86_64, aarch64]
+      priority: P0
+      notes: "AX、ScreenCapture、Pasteboard、NSWorkspace、CGEvent（headed）；TCC 绑定 responsible app"
+    windows:
+      minVersion: "10.0.17763"
+      architectures: [x86_64, aarch64]
+      priority: P1
+      notes: "UIA、Win32、SendInput（headed）、剪贴板、通知；无平台 helper；完整性级别限制"
+    linux_x11:
+      minVersion: "Ubuntu 24.04"
+      architectures: [x86_64, aarch64]
+      priority: P1
+      notes: "AT-SPI/DBus、X11 XTest（headed）、剪贴板、通知"
+    linux_wayland:
+      minVersion: "Ubuntu 24.04"
+      architectures: [x86_64, aarch64]
+      priority: P1
+      notes: "仅观察类能力；指针/窗口控制不承诺，返回 ACTION_NOT_SUPPORTED"
+
+  groups:
+    - id: app_window
+      label: App and window
+      count: 10
+    - id: observation
+      label: Observation
+      count: 8
+    - id: interaction
+      label: Interaction
+      count: 14
+    - id: scroll
+      label: Scroll
+      count: 2
+    - id: keyboard
+      label: Keyboard
+      count: 3
+    - id: mouse
+      label: Mouse
+      count: 7
+    - id: notifications
+      label: Notifications
+      count: 4
+    - id: clipboard
+      label: Clipboard
+      count: 3
+    - id: wait
+      label: Wait
+      count: 1
+    - id: system
+      label: System
+      count: 7
+    - id: sandbox
+      label: Sandboxes
+      count: 1
+    - id: batch
+      label: Batch
+      count: 1
+
+  coreTools:
+    - desktop_status
+    - desktop_permissions
+    - desktop_version
+    - desktop_snapshot
+    - desktop_find
+    - desktop_get
+    - desktop_click
+    - desktop_set_value
+    - desktop_type
+    - desktop_press
+    - desktop_screenshot
+    - desktop_launch
+    - desktop_list_windows
+    - desktop_focus_window
+    - desktop_session_start
+
+  coreToolSelection:
+    authoritative: spec.coreTools
+    toolFlag: tools[].core
+    familyFlag: "families[].core 仅表示该族至少包含一个核心工具，不表示整族工具都常驻清单"
+    invariant: "spec.coreTools 与所有 tools[].core=true 的工具名集合完全相等；families[].core == any(tools[].core)"
+
+  families:
+    # ---------- App and window (10) ----------
+    - name: launch
+      group: app_window
+      usable: true
+      reserved: false
+      core: true
+      access: launch
+      headed: never
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "启动应用；需审批与允许列表"
+      tools:
+        - name: desktop_launch
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_launch.args"
+          outputKind: json
+
+    - name: close-app
+      group: app_window
+      usable: true
+      reserved: false
+      core: false
+      access: launch
+      headed: never
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "关闭应用；force 需审批与审计"
+      tools:
+        - name: desktop_close_app
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_close_app.args"
+          outputKind: json
+
+    - name: list-apps
+      group: app_window
+      usable: true
+      reserved: false
+      core: false
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "枚举应用"
+      tools:
+        - name: desktop_list_apps
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_list_apps.args"
+          outputKind: json
+
+    - name: list-windows
+      group: app_window
+      usable: true
+      reserved: false
+      core: true
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "枚举窗口"
+      tools:
+        - name: desktop_list_windows
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_list_windows.args"
+          outputKind: json
+
+    - name: focus-window
+      group: app_window
+      usable: true
+      reserved: false
+      core: true
+      access: act
+      headed: never
+      risk: medium
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "聚焦窗口；不合成输入"
+      tools:
+        - name: desktop_focus_window
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_focus_window.args"
+          outputKind: json
+
+    - name: resize-window
+      group: app_window
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: medium
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "调整窗口尺寸；以 OS 确认状态为准"
+      tools:
+        - name: desktop_resize_window
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_resize_window.args"
+          outputKind: json
+
+    - name: move-window
+      group: app_window
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: medium
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "移动窗口；以 OS 确认状态为准"
+      tools:
+        - name: desktop_move_window
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_move_window.args"
+          outputKind: json
+
+    - name: minimize
+      group: app_window
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "最小化窗口"
+      tools:
+        - name: desktop_minimize
+          subcommand: null
+          argsSchema: "#/components/schemas/window_id"
+          outputKind: json
+
+    - name: maximize
+      group: app_window
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "最大化窗口"
+      tools:
+        - name: desktop_maximize
+          subcommand: null
+          argsSchema: "#/components/schemas/window_id"
+          outputKind: json
+
+    - name: restore
+      group: app_window
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "还原窗口"
+      tools:
+        - name: desktop_restore
+          subcommand: null
+          argsSchema: "#/components/schemas/window_id"
+          outputKind: json
+
+    # ---------- Observation (8) ----------
+    - name: snapshot
+      group: observation
+      usable: true
+      reserved: false
+      core: true
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "快照并返回 ref；complete 标识完整性"
+      tools:
+        - name: desktop_snapshot
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_snapshot.args"
+          outputKind: json
+
+    - name: find
+      group: observation
+      usable: true
+      reserved: false
+      core: true
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "按属性定位元素"
+      tools:
+        - name: desktop_find
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_find.args"
+          outputKind: json
+
+    - name: get
+      group: observation
+      usable: true
+      reserved: false
+      core: true
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "读取元素属性"
+      tools:
+        - name: desktop_get
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_get.args"
+          outputKind: json
+
+    - name: is
+      group: observation
+      usable: true
+      reserved: false
+      core: false
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "读取元素状态"
+      tools:
+        - name: desktop_is
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_get.args"
+          outputKind: json
+
+    - name: screenshot
+      group: observation
+      usable: true
+      reserved: false
+      core: true
+      access: screenshot
+      headed: never
+      risk: medium
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "截图；无路径返回 image block，有路径落盘"
+      tools:
+        - name: desktop_screenshot
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_screenshot.args"
+          outputKind: image_or_path
+
+    - name: list-displays
+      group: observation
+      usable: true
+      reserved: false
+      core: false
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "枚举显示器"
+      tools:
+        - name: desktop_list_displays
+          subcommand: null
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+
+    - name: list-surfaces
+      group: observation
+      usable: true
+      reserved: false
+      core: false
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "枚举可观察表面"
+      tools:
+        - name: desktop_list_surfaces
+          subcommand: null
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+
+    - name: open-system-surface
+      group: observation
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: conditional
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "打开系统表面；不支持返回 PLATFORM_NOT_SUPPORTED"
+      tools:
+        - name: desktop_open_system_surface
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_open_system_surface.args"
+          outputKind: json
+
+    # ---------- Interaction (14) ----------
+    - name: click
+      group: interaction
+      usable: true
+      reserved: false
+      core: true
+      access: act
+      headed: conditional
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "语义点击优先；仅物理路径需 headed"
+      tools:
+        - name: desktop_click
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_click.args"
+          outputKind: json
+
+    - name: double-click
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: conditional
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "双击"
+      tools:
+        - name: desktop_double_click
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_click.args"
+          outputKind: json
+
+    - name: triple-click
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: conditional
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "三击"
+      tools:
+        - name: desktop_triple_click
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_click.args"
+          outputKind: json
+
+    - name: right-click
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: conditional
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "右键点击"
+      tools:
+        - name: desktop_right_click
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_click.args"
+          outputKind: json
+
+    - name: type
+      group: interaction
+      usable: true
+      reserved: false
+      core: true
+      access: act
+      headed: conditional
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "输入文本；优先语义 set-value"
+      tools:
+        - name: desktop_type
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_type.args"
+          outputKind: json
+
+    - name: set-value
+      group: interaction
+      usable: true
+      reserved: false
+      core: true
+      access: act
+      headed: never
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "设置字段值；headless 语义路径"
+      tools:
+        - name: desktop_set_value
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_set_value.args"
+          outputKind: json
+
+    - name: clear
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "清空字段"
+      tools:
+        - name: desktop_clear
+          subcommand: null
+          argsSchema: "#/components/schemas/ref"
+          outputKind: json
+
+    - name: focus
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "聚焦元素（辅助功能）"
+      tools:
+        - name: desktop_focus
+          subcommand: null
+          argsSchema: "#/components/schemas/ref"
+          outputKind: json
+
+    - name: select
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "选择项"
+      tools:
+        - name: desktop_select
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_select.args"
+          outputKind: json
+
+    - name: toggle
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "切换开关"
+      tools:
+        - name: desktop_toggle
+          subcommand: null
+          argsSchema: "#/components/schemas/ref"
+          outputKind: json
+
+    - name: check
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: medium
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "勾选"
+      tools:
+        - name: desktop_check
+          subcommand: null
+          argsSchema: "#/components/schemas/ref"
+          outputKind: json
+
+    - name: uncheck
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: medium
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "取消勾选"
+      tools:
+        - name: desktop_uncheck
+          subcommand: null
+          argsSchema: "#/components/schemas/ref"
+          outputKind: json
+
+    - name: expand
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "展开"
+      tools:
+        - name: desktop_expand
+          subcommand: null
+          argsSchema: "#/components/schemas/ref"
+          outputKind: json
+
+    - name: collapse
+      group: interaction
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "折叠"
+      tools:
+        - name: desktop_collapse
+          subcommand: null
+          argsSchema: "#/components/schemas/ref"
+          outputKind: json
+
+    # ---------- Scroll (2) ----------
+    - name: scroll
+      group: scroll
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: conditional
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "滚动"
+      tools:
+        - name: desktop_scroll
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_scroll.args"
+          outputKind: json
+
+    - name: scroll-to
+      group: scroll
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: conditional
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "滚动到元素"
+      tools:
+        - name: desktop_scroll_to
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_scroll_to.args"
+          outputKind: json
+
+    # ---------- Keyboard (3) ----------
+    - name: press
+      group: keyboard
+      usable: true
+      reserved: false
+      core: true
+      access: act
+      headed: conditional
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "按键；带作用域可 headless"
+      tools:
+        - name: desktop_press
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_press.args"
+          outputKind: json
+
+    - name: key-down
+      group: keyboard
+      usable: false
+      reserved: true
+      core: false
+      access: headed
+      headed: always
+      risk: critical
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "保留命令；永不交付输入"
+      tools:
+        - name: desktop_key_down
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_press.args"
+          outputKind: json
+
+    - name: key-up
+      group: keyboard
+      usable: false
+      reserved: true
+      core: false
+      access: headed
+      headed: always
+      risk: critical
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "保留命令；永不交付输入"
+      tools:
+        - name: desktop_key_up
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_press.args"
+          outputKind: json
+
+    # ---------- Mouse (7) ----------
+    - name: hover
+      group: mouse
+      usable: true
+      reserved: false
+      core: false
+      access: headed
+      headed: always
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "悬停；需 headed"
+      tools:
+        - name: desktop_hover
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_point.args"
+          outputKind: json
+
+    - name: drag
+      group: mouse
+      usable: true
+      reserved: false
+      core: false
+      access: headed
+      headed: always
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "拖拽；需 headed"
+      tools:
+        - name: desktop_drag
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_drag.args"
+          outputKind: json
+
+    - name: mouse-move
+      group: mouse
+      usable: true
+      reserved: false
+      core: false
+      access: headed
+      headed: always
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "移动鼠标；需 headed"
+      tools:
+        - name: desktop_mouse_move
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_point.args"
+          outputKind: json
+
+    - name: mouse-click
+      group: mouse
+      usable: true
+      reserved: false
+      core: false
+      access: headed
+      headed: always
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "物理点击；需 headed"
+      tools:
+        - name: desktop_mouse_click
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_click.args"
+          outputKind: json
+
+    - name: mouse-down
+      group: mouse
+      usable: false
+      reserved: true
+      core: false
+      access: headed
+      headed: always
+      risk: critical
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "保留命令；永不交付输入"
+      tools:
+        - name: desktop_mouse_down
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_point.args"
+          outputKind: json
+
+    - name: mouse-up
+      group: mouse
+      usable: false
+      reserved: true
+      core: false
+      access: headed
+      headed: always
+      risk: critical
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "保留命令；永不交付输入"
+      tools:
+        - name: desktop_mouse_up
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_point.args"
+          outputKind: json
+
+    - name: mouse-wheel
+      group: mouse
+      usable: true
+      reserved: false
+      core: false
+      access: headed
+      headed: always
+      risk: medium
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "滚轮；需 headed"
+      tools:
+        - name: desktop_mouse_wheel
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_mouse_wheel.args"
+          outputKind: json
+
+    # ---------- Notifications (4) ----------
+    - name: list-notifications
+      group: notifications
+      usable: true
+      reserved: false
+      core: false
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "列出通知"
+      tools:
+        - name: desktop_list_notifications
+          subcommand: null
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+
+    - name: dismiss-notification
+      group: notifications
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: medium
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "关闭通知"
+      tools:
+        - name: desktop_dismiss_notification
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_notification_id.args"
+          outputKind: json
+
+    - name: dismiss-all-notifications
+      group: notifications
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: medium
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "关闭全部通知"
+      tools:
+        - name: desktop_dismiss_all_notifications
+          subcommand: null
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+
+    - name: notification-action
+      group: notifications
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "触发通知动作；按 Act 审批"
+      tools:
+        - name: desktop_notification_action
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_notification_action.args"
+          outputKind: json
+
+    # ---------- Clipboard (3) ----------
+    - name: clipboard-get
+      group: clipboard
+      usable: true
+      reserved: false
+      core: false
+      access: clipboard
+      headed: never
+      risk: high
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "读取剪贴板；需审批"
+      tools:
+        - name: desktop_clipboard_get
+          subcommand: null
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+
+    - name: clipboard-set
+      group: clipboard
+      usable: true
+      reserved: false
+      core: false
+      access: clipboard
+      headed: never
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "写入剪贴板；需审批"
+      tools:
+        - name: desktop_clipboard_set
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_clipboard_set.args"
+          outputKind: json
+
+    - name: clipboard-clear
+      group: clipboard
+      usable: true
+      reserved: false
+      core: false
+      access: clipboard
+      headed: never
+      risk: medium
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "清空剪贴板；需审批"
+      tools:
+        - name: desktop_clipboard_clear
+          subcommand: null
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+
+    # ---------- Wait (1) ----------
+    - name: wait
+      group: wait
+      usable: true
+      reserved: false
+      core: false
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "等待 7 类条件；超时结构化"
+      tools:
+        - name: desktop_wait
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_wait.args"
+          outputKind: json
+
+    # ---------- System (7) ----------
+    - name: status
+      group: system
+      usable: true
+      reserved: false
+      core: true
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "自检、版本、平台、状态根、权限摘要"
+      tools:
+        - name: desktop_status
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+
+    - name: permissions
+      group: system
+      usable: true
+      reserved: false
+      core: true
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "无提示报告 OS 权限；guide 打开设置"
+      tools:
+        - name: desktop_permissions
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_permissions.args"
+          outputKind: json
+
+    - name: version
+      group: system
+      usable: true
+      reserved: false
+      core: true
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "版本与源码基线"
+      tools:
+        - name: desktop_version
+          core: true
+          subcommand: null
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+
+    - name: skills
+      group: system
+      usable: true
+      reserved: false
+      core: false
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "返回 desktop/platform/macos/windows/linux 指南"
+      tools:
+        - name: desktop_skills_get
+          subcommand: get
+          argsSchema: "#/components/schemas/desktop_skills_get.args"
+          outputKind: json
+
+    - name: session
+      group: system
+      usable: true
+      reserved: false
+      core: true
+      access: session
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "会话 start/end/list/gc；命名空间隔离"
+      tools:
+        - name: desktop_session_start
+          core: true
+          subcommand: start
+          argsSchema: "#/components/schemas/desktop_session_start.args"
+          outputKind: json
+        - name: desktop_session_end
+          core: false
+          subcommand: end
+          argsSchema: "#/components/schemas/desktop_session_end.args"
+          outputKind: json
+        - name: desktop_session_list
+          core: false
+          subcommand: list
+          argsSchema: "#/components/schemas/desktop_session_list.args"
+          outputKind: json
+        - name: desktop_session_gc
+          core: false
+          subcommand: gc
+          argsSchema: "#/components/schemas/desktop_session_gc.args"
+          outputKind: json
+
+    - name: cursor-overlay
+      group: system
+      usable: true
+      reserved: false
+      core: false
+      access: act
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11]
+      summary: "显示 agent 光标；不取焦点"
+      tools:
+        - name: desktop_cursor_overlay
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_cursor_overlay.args"
+          outputKind: json
+
+    - name: trace
+      group: system
+      usable: true
+      reserved: false
+      core: false
+      access: observe
+      headed: never
+      risk: low
+      idempotent: true
+      platforms: [macos, windows, linux_x11, linux_wayland]
+      summary: "查询会话 trace 时间线"
+      tools:
+        - name: desktop_trace
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_trace.args"
+          outputKind: json
+
+    # ---------- Sandboxes (1) ----------
+    - name: sandbox
+      group: sandbox
+      usable: true
+      reserved: false
+      core: false
+      access: sandbox
+      headed: never
+      risk: high
+      idempotent: false
+      platforms: [macos]
+      summary: "sandbox provider/list/create/start/exec/stop/delete；不回退主机"
+      tools:
+        - name: desktop_sandbox_list
+          subcommand: list
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+        - name: desktop_sandbox_providers
+          subcommand: providers
+          argsSchema: "#/components/schemas/no_args"
+          outputKind: json
+        - name: desktop_sandbox_create
+          subcommand: create
+          argsSchema: "#/components/schemas/desktop_sandbox_create.args"
+          outputKind: json
+        - name: desktop_sandbox_start
+          subcommand: start
+          argsSchema: "#/components/schemas/sandbox_id"
+          outputKind: json
+        - name: desktop_sandbox_exec
+          subcommand: exec
+          argsSchema: "#/components/schemas/desktop_sandbox_exec.args"
+          outputKind: sandbox_stream
+        - name: desktop_sandbox_stop
+          subcommand: stop
+          argsSchema: "#/components/schemas/sandbox_id"
+          outputKind: json
+        - name: desktop_sandbox_delete
+          subcommand: delete
+          argsSchema: "#/components/schemas/sandbox_id"
+          outputKind: json
+
+    # ---------- Batch (1) ----------
+    - name: batch
+      group: batch
+      usable: true
+      reserved: false
+      core: false
+      access: batch
+      headed: conditional
+      risk: high
+      idempotent: false
+      platforms: [macos, windows, linux_x11]
+      summary: "有界、顺序、非原子批处理"
+      tools:
+        - name: desktop_batch
+          subcommand: null
+          argsSchema: "#/components/schemas/desktop_batch.args"
+          outputKind: json
+
+components:
+  schemas:
+    no_args:
+      type: object
+      properties: {}
+      additionalProperties: false
+
+    ref:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+          minLength: 1
+          maxLength: 512
+      additionalProperties: false
+
+    window_id:
+      type: object
+      required: [window_id]
+      properties:
+        window_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+      additionalProperties: false
+
+    sandbox_id:
+      type: object
+      required: [sandbox_id]
+      properties:
+        sandbox_id:
+          type: string
+          minLength: 1
+          maxLength: 128
+      additionalProperties: false
+
+    bounds:
+      type: object
+      required: [x, y, width, height]
+      properties:
+        x: {type: integer}
+        y: {type: integer}
+        width: {type: integer, minimum: 0}
+        height: {type: integer, minimum: 0}
+      additionalProperties: false
+
+    point:
+      type: object
+      required: [x, y]
+      properties:
+        x: {type: integer}
+        y: {type: integer}
+      additionalProperties: false
+
+    disposition:
+      type: object
+      required: [delivery, retry]
+      properties:
+        delivery:
+          type: string
+          enum:
+            - not_delivered
+            - delivery_uncertain
+            - delivered_unverified
+            - delivered_verified
+            - unknown
+        retry:
+          type: string
+          enum: [safe, unsafe, unknown]
+      additionalProperties: true
+
+    error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - ACTION_FAILED
+            - ACTION_NOT_SUPPORTED
+            - AMBIGUOUS_TARGET
+            - APP_NOT_FOUND
+            - APP_UNRESPONSIVE
+            - ELEMENT_NOT_FOUND
+            - INTERNAL
+            - INVALID_ARGS
+            - NOTIFICATION_NOT_FOUND
+            - PERM_DENIED
+            - PLATFORM_NOT_SUPPORTED
+            - POLICY_DENIED
+            - SANDBOX_NOT_FOUND
+            - SNAPSHOT_NOT_FOUND
+            - STALE_REF
+            - TIMEOUT
+            - TREE_TOO_LARGE
+            - WINDOW_NOT_FOUND
+        message:
+          type: string
+          minLength: 1
+        details:
+          type: object
+          additionalProperties: true
+        recovery:
+          type: string
+        requires_fresh_snapshot:
+          type: boolean
+      additionalProperties: true
+
+    grok_error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum:
+            - HOST_UNAVAILABLE
+            - PROTOCOL_MISMATCH
+            - VERSION_MISMATCH
+            - CONCURRENCY_LIMIT
+            - RESULT_TOO_LARGE
+            - APPROVAL_TIMEOUT
+            - STATE_ROOT_UNSAFE
+        message:
+          type: string
+        details:
+          type: object
+          additionalProperties: true
+      additionalProperties: true
+
+    envelope:
+      type: object
+      required: [version, ok, command]
+      properties:
+        version:
+          type: string
+          const: "2.7"
+        ok:
+          type: boolean
+        command:
+          type: string
+          minLength: 1
+        data: {}
+        error:
+          $ref: "#/components/schemas/error"
+        disposition:
+          $ref: "#/components/schemas/disposition"
+      additionalProperties: true
+
+    toolOutput:
+      type: object
+      required: [isError]
+      properties:
+        isError:
+          type: boolean
+        data: {}
+        error:
+          oneOf:
+            - $ref: "#/components/schemas/error"
+            - $ref: "#/components/schemas/grok_error"
+        raw:
+          type: object
+          additionalProperties: true
+        artifacts:
+          type: array
+          items:
+            type: object
+            required: [path]
+            properties:
+              path: {type: string}
+              sha256: {type: string}
+              kind: {type: string}
+            additionalProperties: true
+        truncated:
+          type: boolean
+        artifactPath:
+          type: string
+        trust:
+          type: string
+          enum: [trusted, untrusted_screen, mixed]
+      additionalProperties: true
+
+    desktop_permissions.args:
+      type: object
+      properties:
+        guide:
+          type: boolean
+          default: false
+        surface:
+          type: string
+          enum: [accessibility, screen_recording, automation, all]
+          default: all
+      additionalProperties: false
+
+    desktop_snapshot.args:
+      type: object
+      properties:
+        app:
+          type: string
+          maxLength: 256
+        window_id:
+          type: string
+          maxLength: 128
+        interactive_only:
+          type: boolean
+          default: true
+        max_depth:
+          type: integer
+          minimum: 1
+          maximum: 64
+        root:
+          type: string
+          maxLength: 512
+        skeleton:
+          type: boolean
+          default: false
+      additionalProperties: false
+
+    desktop_find.args:
+      type: object
+      properties:
+        role: {type: string, maxLength: 128}
+        name: {type: string, maxLength: 256}
+        value: {type: string, maxLength: 256}
+        text: {type: string, maxLength: 256}
+        description: {type: string, maxLength: 256}
+        native_id: {type: string, maxLength: 256}
+        state: {type: string, maxLength: 64}
+        root: {type: string, maxLength: 512}
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 20
+      anyOf:
+        - required: [role]
+        - required: [name]
+        - required: [value]
+        - required: [text]
+        - required: [description]
+        - required: [native_id]
+        - required: [state]
+      additionalProperties: false
+
+    desktop_get.args:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+          minLength: 1
+          maxLength: 512
+      additionalProperties: false
+
+    desktop_click.args:
+      type: object
+      properties:
+        ref:
+          type: string
+          maxLength: 512
+        x: {type: integer}
+        y: {type: integer}
+        button:
+          type: string
+          enum: [left, right, middle]
+          default: left
+        click_count:
+          type: integer
+          minimum: 1
+          maximum: 3
+          default: 1
+        modifiers:
+          type: array
+          items:
+            type: string
+            enum: [shift, control, alt, meta]
+      oneOf:
+        - required: [ref]
+        - required: [x, y]
+      additionalProperties: false
+
+    desktop_set_value.args:
+      type: object
+      required: [ref, value]
+      properties:
+        ref:
+          type: string
+          minLength: 1
+          maxLength: 512
+        value:
+          type: string
+          maxLength: 65536
+      additionalProperties: false
+
+    desktop_type.args:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          maxLength: 65536
+        ref:
+          type: string
+          maxLength: 512
+        submit:
+          type: boolean
+          default: false
+      additionalProperties: false
+
+    desktop_press.args:
+      type: object
+      properties:
+        key:
+          type: string
+          maxLength: 64
+        keys:
+          type: array
+          minItems: 1
+          maxItems: 5
+          items:
+            type: string
+            maxLength: 64
+        scope:
+          type: string
+          maxLength: 512
+        modifiers:
+          type: array
+          items:
+            type: string
+            enum: [shift, control, alt, meta]
+      anyOf:
+        - required: [key]
+        - required: [keys]
+      additionalProperties: false
+
+    desktop_screenshot.args:
+      type: object
+      properties:
+        path:
+          type: string
+          maxLength: 4096
+        app:
+          type: string
+          maxLength: 256
+        window_id:
+          type: string
+          maxLength: 128
+        format:
+          type: string
+          enum: [png, jpeg]
+          default: png
+      additionalProperties: false
+
+    desktop_launch.args:
+      type: object
+      properties:
+        app:
+          type: string
+          maxLength: 256
+        path:
+          type: string
+          maxLength: 4096
+        args:
+          type: array
+          maxItems: 32
+          items:
+            type: string
+            maxLength: 1024
+        cwd:
+          type: string
+          maxLength: 4096
+        wait:
+          type: boolean
+          default: false
+      anyOf:
+        - required: [app]
+        - required: [path]
+      additionalProperties: false
+
+    desktop_close_app.args:
+      type: object
+      required: [app]
+      properties:
+        app:
+          type: string
+          maxLength: 256
+        force:
+          type: boolean
+          default: false
+      additionalProperties: false
+
+    desktop_list_apps.args:
+      type: object
+      properties:
+        running_only:
+          type: boolean
+          default: false
+      additionalProperties: false
+
+    desktop_list_windows.args:
+      type: object
+      properties:
+        app:
+          type: string
+          maxLength: 256
+      additionalProperties: false
+
+    desktop_focus_window.args:
+      type: object
+      properties:
+        window_id:
+          type: string
+          maxLength: 128
+        app:
+          type: string
+          maxLength: 256
+        title:
+          type: string
+          maxLength: 512
+      anyOf:
+        - required: [window_id]
+        - required: [app]
+      additionalProperties: false
+
+    desktop_resize_window.args:
+      type: object
+      required: [window_id, width, height]
+      properties:
+        window_id:
+          type: string
+          maxLength: 128
+        width:
+          type: integer
+          minimum: 1
+        height:
+          type: integer
+          minimum: 1
+      additionalProperties: false
+
+    desktop_move_window.args:
+      type: object
+      required: [window_id, x, y]
+      properties:
+        window_id:
+          type: string
+          maxLength: 128
+        x: {type: integer}
+        y: {type: integer}
+      additionalProperties: false
+
+    desktop_open_system_surface.args:
+      type: object
+      required: [surface]
+      properties:
+        surface:
+          type: string
+          enum: [menu_bar, dock, taskbar, system_tray, notification_center]
+      additionalProperties: false
+
+    desktop_select.args:
+      type: object
+      required: [ref, value]
+      properties:
+        ref:
+          type: string
+          maxLength: 512
+        value:
+          type: string
+          maxLength: 1024
+      additionalProperties: false
+
+    desktop_scroll.args:
+      type: object
+      properties:
+        ref:
+          type: string
+          maxLength: 512
+        dx: {type: integer}
+        dy: {type: integer}
+        amount:
+          type: integer
+          minimum: -100
+          maximum: 100
+      additionalProperties: false
+
+    desktop_scroll_to.args:
+      type: object
+      required: [ref]
+      properties:
+        ref:
+          type: string
+          maxLength: 512
+      additionalProperties: false
+
+    desktop_point.args:
+      type: object
+      required: [x, y]
+      properties:
+        x: {type: integer}
+        y: {type: integer}
+      additionalProperties: false
+
+    desktop_drag.args:
+      type: object
+      required: [from, to]
+      properties:
+        from:
+          $ref: "#/components/schemas/point"
+        to:
+          $ref: "#/components/schemas/point"
+        button:
+          type: string
+          enum: [left, right, middle]
+          default: left
+      additionalProperties: false
+
+    desktop_mouse_wheel.args:
+      type: object
+      required: [dy]
+      properties:
+        dy: {type: integer}
+        dx: {type: integer}
+      additionalProperties: false
+
+    desktop_notification_id.args:
+      type: object
+      required: [notification_id]
+      properties:
+        notification_id:
+          type: string
+          maxLength: 128
+      additionalProperties: false
+
+    desktop_notification_action.args:
+      type: object
+      required: [notification_id, action]
+      properties:
+        notification_id:
+          type: string
+          maxLength: 128
+        action:
+          type: string
+          maxLength: 128
+      additionalProperties: false
+
+    desktop_clipboard_set.args:
+      type: object
+      required: [text]
+      properties:
+        text:
+          type: string
+          maxLength: 1048576
+      additionalProperties: false
+
+    desktop_wait.args:
+      type: object
+      required: [condition]
+      properties:
+        condition:
+          type: string
+          enum: [time, element, window, text, menu, event, notification]
+        timeout_ms:
+          type: integer
+          minimum: 1
+          maximum: 600000
+          default: 30000
+        value: {}
+      additionalProperties: false
+
+    desktop_session_start.args:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]+$"
+        agent_id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]+$"
+      additionalProperties: false
+
+    desktop_session_end.args:
+      type: object
+      required: [id]
+      properties:
+        id:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: "^[A-Za-z0-9_-]+$"
+      additionalProperties: false
+
+    desktop_session_list.args:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [active, ended, all]
+          default: all
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 500
+          default: 100
+      additionalProperties: false
+
+    desktop_session_gc.args:
+      type: object
+      properties:
+        dry_run:
+          type: boolean
+          default: false
+      additionalProperties: false
+
+    desktop_skills_get.args:
+      type: object
+      required: [topic]
+      properties:
+        topic:
+          type: string
+          enum: [desktop, platform, macos, windows, linux]
+      additionalProperties: false
+
+    desktop_trace.args:
+      type: object
+      properties:
+        session_id:
+          type: string
+          maxLength: 64
+        agent_id:
+          type: string
+          maxLength: 64
+        tool:
+          type: string
+          maxLength: 64
+        since:
+          type: string
+          format: date-time
+        until:
+          type: string
+          format: date-time
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 10000
+          default: 1000
+      additionalProperties: false
+
+    desktop_cursor_overlay.args:
+      type: object
+      properties:
+        visible:
+          type: boolean
+          default: true
+        x: {type: integer}
+        y: {type: integer}
+      additionalProperties: false
+
+    desktop_sandbox_create.args:
+      type: object
+      required: [provider]
+      properties:
+        provider:
+          type: string
+          maxLength: 64
+        image:
+          type: string
+          maxLength: 512
+      additionalProperties: false
+
+    desktop_sandbox_exec.args:
+      type: object
+      required: [sandbox_id, argv]
+      properties:
+        sandbox_id:
+          type: string
+          maxLength: 128
+        argv:
+          type: array
+          minItems: 1
+          maxItems: 256
+          items:
+            type: string
+            maxLength: 4096
+        cwd:
+          type: string
+          maxLength: 4096
+        stdin:
+          type: string
+          maxLength: 1048576
+      additionalProperties: false
+
+    desktop_batch.args:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 32
+          items:
+            type: object
+            required: [tool, args]
+            properties:
+              tool:
+                type: string
+                maxLength: 64
+              args:
+                type: object
+                additionalProperties: true
+            additionalProperties: false
+        stop_on_error:
+          type: boolean
+          default: false
+        per_item_timeout_ms:
+          type: integer
+          minimum: 1
+          maximum: 600000
+          default: 10000
+      additionalProperties: false
+
+  errorCatalog:
+    upstream:
+      - code: ACTION_FAILED
+        category: action_failed
+        retryable: conditional
+        recovery: "读取 details；不要盲目重试"
+      - code: ACTION_NOT_SUPPORTED
+        category: unsupported
+        retryable: false
+        recovery: "改用语义路径或提示用户"
+      - code: AMBIGUOUS_TARGET
+        category: invalid_input
+        retryable: false
+        recovery: "重新快照并用 root/window_id 收窄"
+      - code: APP_NOT_FOUND
+        category: not_found
+        retryable: false
+        recovery: "检查名称/安装；list-apps"
+      - code: APP_UNRESPONSIVE
+        category: timeout
+        retryable: safe_only
+        recovery: "等待/重新快照；仅 retry:safe 重试"
+      - code: ELEMENT_NOT_FOUND
+        category: not_found
+        retryable: false
+        recovery: "读取 details.kind/surface/complete；重新快照"
+      - code: INTERNAL
+        category: internal
+        retryable: safe_only_once
+        recovery: "记录事件；仅 retry:safe 重试一次"
+      - code: INVALID_ARGS
+        category: invalid_input
+        retryable: false
+        recovery: "修正输入"
+      - code: NOTIFICATION_NOT_FOUND
+        category: not_found
+        retryable: false
+        recovery: "重新 list-notifications"
+      - code: PERM_DENIED
+        category: permission
+        retryable: false
+        recovery: "按 recovery 授权或 chmod 700"
+      - code: PLATFORM_NOT_SUPPORTED
+        category: unsupported
+        retryable: false
+        recovery: "查平台矩阵；换方案"
+      - code: POLICY_DENIED
+        category: policy
+        retryable: false
+        recovery: "请求显式策略；不要反射式切 headed"
+      - code: SANDBOX_NOT_FOUND
+        category: not_found
+        retryable: false
+        recovery: "sandbox list"
+      - code: SNAPSHOT_NOT_FOUND
+        category: not_found
+        retryable: false
+        recovery: "同会话重新快照"
+      - code: STALE_REF
+        category: not_found
+        retryable: false
+        recovery: "重新快照，不重用旧 ref"
+      - code: TIMEOUT
+        category: timeout
+        retryable: safe_only
+        recovery: "读 details.kind；仅 retry:safe 重试"
+      - code: TREE_TOO_LARGE
+        category: resource
+        retryable: false
+        recovery: "skeleton/root/max-depth 收窄"
+      - code: WINDOW_NOT_FOUND
+        category: not_found
+        retryable: false
+        recovery: "list-windows 取新 id"
+    grokExtensions:
+      - code: HOST_UNAVAILABLE
+        category: unavailable
+        retryable: false
+        recovery: "重启 host；动作不自动重试"
+      - code: PROTOCOL_MISMATCH
+        category: internal
+        retryable: false
+        recovery: "升级/回滚到匹配版本"
+      - code: VERSION_MISMATCH
+        category: internal
+        retryable: false
+        recovery: "校验 manifest/helper；升级/回滚"
+      - code: CONCURRENCY_LIMIT
+        category: resource
+        retryable: false
+        recovery: "降低并发或等待"
+      - code: RESULT_TOO_LARGE
+        category: resource
+        retryable: false
+        recovery: "落盘/使用 skeleton"
+      - code: APPROVAL_TIMEOUT
+        category: policy
+        retryable: false
+        recovery: "重新发起审批"
+      - code: STATE_ROOT_UNSAFE
+        category: permission
+        retryable: false
+        recovery: "修复 0700/所有权/符号链接"
+
+  retryPolicy:
+    maxAttempts: 2
+    requireRetrySafe: true
+    neverRetryDelivery:
+      - delivery_uncertain
+      - delivered_unverified
+      - delivered_verified
+      - unknown
+    neverRetryCategories:
+      - permission
+      - policy
+      - invalid_input
+      - unsupported
+    neverRetryCodes:
+      - POLICY_DENIED
+      - PERM_DENIED
+      - ACTION_NOT_SUPPORTED
+      - PLATFORM_NOT_SUPPORTED
+
+  ipc:
+    protocol: jsonrpc-2.0
+    framing: newline-delimited
+    maxMessageBytes: 4194304
+    unixSocket: "~/.agent-desktop/run/host-<uid>.sock"
+    windowsPipe: "\\\\.\\pipe\\xai-desktop-<sid>-<uid>"
+    methods:
+      - initialize
+      - health
+      - status
+      - permissions
+      - invoke
+      - cancel
+      - session.create
+      - session.end
+      - session.list
+      - session.gc
+      - trace.query
+      - shutdown
+    notifications:
+      - "$/cancelRequest"
+      - progress
+      - host.event
+
+  state:
+    layoutVersion: 1
+    defaultRoot: "~/.agent-desktop"
+    envOverride: GROK_DESKTOP_HOME
+    permissions:
+      directories: "0700"
+      files: "0600"
+    rejectSymlinks: true
+    files:
+      - desktop-state.json
+      - launch-allowlist.json
+      - sessions/<session_id>/session.json
+      - sessions/<session_id>/snapshots/<snapshot_id>/meta.json
+      - sessions/<session_id>/snapshots/<snapshot_id>/refmap.json
+      - sessions/<session_id>/trace/trace.jsonl
+      - artifacts/screenshots/<sha256>.png
+      - audit/audit-YYYYMMDD.jsonl
+
+  compatibility:
+    hostProtocol: 1
+    stateLayout: 1
+    toolContract: 1.0.0
+    envelope: "2.7"
+    upstreamTag: v1.4.0
+    failClosedOn:
+      - protocol_mismatch
+      - version_mismatch
+      - state_root_unsafe
+      - unknown_envelope_version
+
+  hub:
+    enabledInP0: false
+    transport:
+      - local
+      - remote_tls
+    registrationFields:
+      - server_id
+      - display_name
+      - transport
+      - tools
+      - principal
+      - session
+      - scopes
+      - tenant
+    isolation:
+      - tenant
+      - session
+      - ref
+      - snapshot

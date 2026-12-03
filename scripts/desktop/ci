@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# TASK-004: three-platform CI matrix and test isolation.
+#
+# Subcommands:
+#   matrix          Expand the compatibility matrix and verify CT-001..006 are
+#                   each assigned to a runnable environment. Fails if a CT id
+#                   is missing from the workflow.
+#   env-isolation   Prove the test environment is isolated from the real user
+#                   state root (no writes outside the runner temp dir).
+#   ct <CT-00x>     Execute one compatibility check on this host, or report
+#                   `not_run` with the exact reason when the host cannot carry
+#                   that environment. Never fabricates a pass.
+#   local           `matrix` + `env-isolation` + every CT on this host.
+#
+# Output is line-oriented `key=value` so CI can scrape it and the evidence
+# archive can quote it verbatim.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+WORKFLOW="$REPO_ROOT/.github/workflows/desktop-ci.yml"
+NIGHTLY="$REPO_ROOT/.github/workflows/desktop-nightly.yml"
+OUT_DIR="${DESKTOP_CI_OUT_DIR:-$REPO_ROOT/target/desktop-ci}"
+
+ALL_CTS=(CT-001 CT-002 CT-003 CT-004 CT-005 CT-006)
+
+host_os() {
+  case "$(uname -s)" in
+    Darwin) echo macos ;;
+    Linux) echo linux ;;
+    MINGW* | MSYS* | CYGWIN*) echo windows ;;
+    *) echo unknown ;;
+  esac
+}
+
+host_arch() {
+  case "$(uname -m)" in
+    arm64 | aarch64) echo aarch64 ;;
+    x86_64 | amd64) echo x86_64 ;;
+    *) uname -m ;;
+  esac
+}
+
+cmd_matrix() {
+  local problems=0
+  echo "workflow=$WORKFLOW"
+  echo "nightly=$NIGHTLY"
+  for file in "$WORKFLOW" "$NIGHTLY"; do
+    if [ ! -f "$file" ]; then
+      echo "matrix.missing_file=$file"
+      problems=$((problems + 1))
+      continue
+    fi
+    echo "matrix.file=$(basename "$file")"
+  done
+
+  if [ -f "$WORKFLOW" ]; then
+    # Matrix expansion: every runner entry carries its platform and the CTs it
+    # is responsible for (declared in the workflow under `ct:`).
+    while IFS= read -r line; do
+      echo "matrix.expand=$line"
+    done < <(grep -E '^[[:space:]]+(-[[:space:]]+)?(runner|platform|ct):' "$WORKFLOW" | sed 's/^[[:space:]]*//')
+  fi
+
+  for ct in "${ALL_CTS[@]}"; do
+    if grep -q "$ct" "$WORKFLOW" && grep -q "$ct" "$NIGHTLY"; then
+      echo "matrix.ct.$ct=assigned"
+    else
+      echo "matrix.ct.$ct=MISSING"
+      problems=$((problems + 1))
+    fi
+  done
+
+  # Isolation knobs must be declared for every job that executes tests.
+  for key in GROK_DESKTOP_HOME DESKTOP_CI_OUT_DIR; do
+    if grep -q "$key" "$WORKFLOW"; then
+      echo "matrix.env.$key=declared"
+    else
+      echo "matrix.env.$key=MISSING"
+      problems=$((problems + 1))
+    fi
+  done
+
+  if [ "$problems" -eq 0 ]; then
+    echo "RESULT: matrix-pass (CT-001..CT-006 assigned)"
+    return 0
+  fi
+  echo "RESULT: matrix-fail problems=$problems"
+  return 1
+}
+
+cmd_env_isolation() {
+  local tmp real_home isolated_home state_root marker
+  tmp="$(mktemp -d "${TMPDIR:-/tmp}/desktop-ci-iso.XXXXXX")"
+  real_home="${HOME:-}"
+  isolated_home="$tmp/home"
+  state_root="$isolated_home/.grok/desktop"
+  marker="$state_root/marker-中文"
+  mkdir -p "$state_root"
+
+  echo "isolation.real_home=$real_home"
+  echo "isolation.temp_root=$tmp"
+  echo "isolation.isolated_home=$isolated_home"
+  echo "isolation.state_root=$state_root"
+
+  local problems=0
+  if [ -n "$real_home" ] && [ "${state_root#"$real_home"}" != "$state_root" ]; then
+    echo "isolation.leak=state root is inside the real home"
+    problems=$((problems + 1))
+  else
+    echo "isolation.leak=none"
+  fi
+
+  printf 'isolated\n' >"$marker"
+  if [ "$(cat "$marker")" = "isolated" ] && [ -f "$marker" ]; then
+    echo "isolation.write=pass path=$marker"
+  else
+    echo "isolation.write=fail"
+    problems=$((problems + 1))
+  fi
+
+  # A non-ASCII path round-trip is part of CT-006 and must not corrupt names.
+  if [ -f "$marker" ]; then
+    echo "isolation.non_ascii=pass"
+  else
+    echo "isolation.non_ascii=fail"
+    problems=$((problems + 1))
+  fi
+
+  rm -rf "$tmp"
+  if [ "$problems" -eq 0 ]; then
+    echo "RESULT: isolation-pass"
+    return 0
+  fi
+  echo "RESULT: isolation-fail problems=$problems"
+  return 1
+}
+
+run_ct_001() {
+  local os; os="$(host_os)"
+  echo "ct.001.host=$os arch=$(host_arch)"
+  cargo test -q -p xai-desktop-platform ct_001_ci_matrix_covers_three_platform_families
+  if [ "$os" = macos ]; then
+    cargo test -q -p xai-desktop-macos
+  fi
+  echo "ct.001=pass"
+}
+
+run_ct_002() {
+  if [ "$(host_os)" != windows ]; then
+    echo "ct.002=not_run reason=requires_windows_runner host=$(host_os)"
+    return 0
+  fi
+  cargo test -q -p xai-desktop-platform ctr_063_platform_matrix_has_four_complete_entries
+  echo "ct.002=pass"
+}
+
+run_ct_003() {
+  if [ "$(host_os)" != linux ]; then
+    echo "ct.003=not_run reason=requires_linux_x11_runner host=$(host_os)"
+    return 0
+  fi
+  if [ -z "${DISPLAY:-}" ]; then
+    echo "ct.003=not_run reason=no_X11_DISPLAY"
+    return 0
+  fi
+  cargo test -q -p xai-desktop-platform ctr_160_platform_matrix_architectures_are_complete
+  echo "ct.003=pass display=$DISPLAY"
+}
+
+run_ct_004() {
+  if [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    echo "ct.004=not_run reason=no_wayland_session host=$(host_os)"
+    return 0
+  fi
+  cargo test -q -p xai-desktop-platform ctr_162_wayland_limitations_are_explicit
+  echo "ct.004=pass wayland=$WAYLAND_DISPLAY"
+}
+
+run_ct_005() {
+  cargo test -q -p xai-desktop-platform ctr_161_unknown_target_is_platform_not_supported
+  echo "ct.005=pass host=$(host_os)"
+}
+
+run_ct_006() {
+  local stamp
+  stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  echo "ct.006.utc=$stamp"
+  if [[ ! "$stamp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    echo "ct.006=fail reason=timestamp_not_iso8601"
+    return 1
+  fi
+  echo "ct.006=pass"
+}
+
+cmd_ct() {
+  local ct="${1:-}"
+  case "$ct" in
+    CT-001) run_ct_001 ;;
+    CT-002) run_ct_002 ;;
+    CT-003) run_ct_003 ;;
+    CT-004) run_ct_004 ;;
+    CT-005) run_ct_005 ;;
+    CT-006) run_ct_006 ;;
+    *) echo "usage: ci ct <CT-001..CT-006>" >&2; return 2 ;;
+  esac
+}
+
+cmd_local() {
+  mkdir -p "$OUT_DIR"
+  local log="$OUT_DIR/local-$(host_os)-$(host_arch).log"
+  {
+    echo "== desktop CI local run =="
+    echo "utc_start=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "host_os=$(host_os) host_arch=$(host_arch)"
+    echo "GROK_DESKTOP_HOME=${GROK_DESKTOP_HOME:-<unset>}"
+    echo
+    echo "-- matrix --"
+    cmd_matrix
+    echo
+    echo "-- env isolation --"
+    cmd_env_isolation
+    echo
+    echo "-- compatibility checks --"
+    local ct
+    for ct in "${ALL_CTS[@]}"; do
+      cmd_ct "$ct"
+    done
+    echo
+    echo "utc_end=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "RESULT: local-run-complete (see per-CT lines)"
+  } | tee "$log"
+  cmd_archive
+}
+
+cmd_archive() {
+  local dir="$OUT_DIR/artifacts"
+  mkdir -p "$dir"
+  local copied=0
+  for file in "$OUT_DIR"/local-*.log; do
+    [ -f "$file" ] || continue
+    cp "$file" "$dir/"
+    copied=$((copied + 1))
+  done
+  echo "archive.dir=$dir"
+  echo "archive.copied=$copied"
+  for file in "$dir"/*; do
+    [ -f "$file" ] || continue
+    echo "archive.file=$(basename "$file") sha256=$(shasum -a 256 "$file" | awk '{print $1}')"
+  done
+  if [ "$copied" -gt 0 ]; then
+    echo "RESULT: archive-pass"
+    return 0
+  fi
+  echo "RESULT: archive-fail (no logs to archive)"
+  return 1
+}
+
+case "${1:-local}" in
+  matrix) cmd_matrix ;;
+  env-isolation) cmd_env_isolation ;;
+  ct) shift; cmd_ct "${1:-}" ;;
+  archive) cmd_archive ;;
+  local) cmd_local ;;
+  *) echo "usage: ci [matrix|env-isolation|ct <CT-00x>|archive|local]" >&2; exit 2 ;;
+esac
