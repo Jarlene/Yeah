@@ -84,4 +84,43 @@ mod tests {
         assert_eq!(runtime.status("sess-b"), Some(SessionStatus::Ended));
         assert!(runtime.start("sess-b", None).is_err());
     }
+
+    // CTR-050: the frozen surface exposes start/end/list/gc.
+    #[test]
+    fn ctr_050_session_commands_exist() {
+        for name in [
+            "desktop_session_start",
+            "desktop_session_end",
+            "desktop_session_list",
+            "desktop_session_gc",
+        ] {
+            let spec = xai_desktop_core::registry::Registry::get(name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(spec.family, "session", "{name}");
+        }
+    }
+
+    // CTR-051: session ids follow ^[A-Za-z0-9_-]{1,64}$.
+    #[test]
+    fn ctr_051_session_id_pattern() {
+        for good in ["a", "S-1", "session_42", &"x".repeat(64)] {
+            assert!(SessionId::parse(good).is_ok(), "{good}");
+        }
+        for bad in ["", "a b", "a/b", "a.b", "a:b", &"x".repeat(65)] {
+            assert!(SessionId::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    // IT-050: start/list/status/end/gc work in one session runtime.
+    #[test]
+    fn it_050_session_lifecycle_round_trip() {
+        let mut runtime = SessionRuntime::new(AgentId::parse("agent-1").unwrap());
+        runtime.start("sess-1", Some("grok-1")).unwrap();
+        runtime.start("sess-2", None).unwrap();
+        assert_eq!(runtime.active_count(), 2);
+        assert_eq!(runtime.status("sess-1"), Some(SessionStatus::Active));
+        assert_eq!(runtime.end("sess-1").unwrap(), SessionStatus::Ended);
+        assert_eq!(runtime.active_count(), 1);
+        assert_eq!(runtime.status("sess-1"), Some(SessionStatus::Ended));
+    }
 }

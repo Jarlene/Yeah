@@ -334,4 +334,94 @@ mod tests {
             assert!(layout.safe_join(bad).is_err(), "{bad:?}");
         }
     }
+
+    // UT-052: 0700 passes, 0755 is rejected with an actionable recovery.
+    #[test]
+    fn ut_052_state_root_permission_guard() {
+        let root = temp_root("ut052");
+        let layout = StateLayout::new(&root);
+        layout.ensure().unwrap();
+        assert!(layout.check_permissions().is_ok());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+            let err = layout.check_permissions().unwrap_err();
+            assert_eq!(err.code, "STATE_ROOT_UNSAFE");
+            assert!(
+                err.recovery
+                    .as_deref()
+                    .is_some_and(|text| text.contains("chmod")),
+                "recovery must tell the operator how to fix it: {err:?}"
+            );
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // IT-052: symlinked roots and public files fail closed without writing data.
+    #[test]
+    fn it_052_symlink_and_public_file_fail_closed() {
+        let target = temp_root("it052-target");
+        fs::create_dir_all(&target).unwrap();
+        let link = temp_root("it052-link");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            let err = StateLayout::new(&link).ensure().unwrap_err();
+            assert_eq!(err.code, "STATE_ROOT_UNSAFE");
+            assert!(err.recovery.is_some());
+            let _ = fs::remove_file(&link);
+
+            use std::os::unix::fs::PermissionsExt;
+            let root = temp_root("it052-file");
+            let layout = StateLayout::new(&root);
+            layout.ensure().unwrap();
+            fs::set_permissions(layout.manifest(), fs::Permissions::from_mode(0o644)).unwrap();
+            let err = layout.check_permissions().unwrap_err();
+            assert_eq!(err.code, "STATE_ROOT_UNSAFE");
+            assert!(err
+                .recovery
+                .as_deref()
+                .is_some_and(|text| text.contains("chmod")));
+            let _ = fs::remove_dir_all(&root);
+        }
+        let _ = fs::remove_dir_all(&target);
+    }
+
+    // CTR-054: the layout paths match the design's `state.files` list exactly.
+    #[test]
+    fn ctr_054_layout_matches_design() {
+        let root = PathBuf::from("/state");
+        let layout = StateLayout::new(&root);
+        let session = SessionId::parse("sess-1").unwrap();
+        let snapshot = SnapshotId::parse("snap-1").unwrap();
+        let expected: Vec<(PathBuf, PathBuf)> = vec![
+            (layout.manifest(), root.join("desktop-state.json")),
+            (layout.allowlist(), root.join("launch-allowlist.json")),
+            (
+                layout.session_file(&session),
+                root.join("sessions/sess-1/session.json"),
+            ),
+            (
+                layout.snapshot_dir(&session, &snapshot),
+                root.join("sessions/sess-1/snapshots/snap-1"),
+            ),
+            (
+                layout.trace_file(&session),
+                root.join("sessions/sess-1/trace/trace.jsonl"),
+            ),
+            (layout.screenshots_dir(), root.join("artifacts/screenshots")),
+            (
+                layout.audit_file("20261203"),
+                root.join("audit/audit-20261203.jsonl"),
+            ),
+            (layout.socket_path(501), root.join("run/host-501.sock")),
+            (layout.lock_file(), root.join("locks/interaction.lock")),
+            (layout.tmp_dir(), root.join("tmp")),
+        ];
+        for (actual, want) in expected {
+            assert_eq!(actual, want);
+        }
+    }
 }

@@ -172,7 +172,9 @@ impl DesktopErrorCode {
             C::ConcurrencyLimit => "wait for an in-flight call to finish",
             C::ResultTooLarge => "spill the result to disk or request a skeleton",
             C::ApprovalTimeout => "do not execute; ask the user again",
-            C::StateRootUnsafe => "fix permissions or choose a safe state root",
+            C::StateRootUnsafe => {
+                "run chmod 700 on the state root (owner-only) or choose a safe state root"
+            }
         }
     }
 

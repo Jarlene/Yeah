@@ -179,4 +179,24 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&root);
     }
+
+    // UT-052 (host surface): `verify` rejects a world-readable state root.
+    #[test]
+    fn ut_052_host_verify_rejects_public_state_root() {
+        let root = temp_root("ut052-host");
+        let state = HostState::open(&root).unwrap();
+        state.verify().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+            let err = state.verify().unwrap_err();
+            assert_eq!(err.code, "STATE_ROOT_UNSAFE");
+            assert!(err
+                .recovery
+                .as_deref()
+                .is_some_and(|text| text.contains("chmod")));
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
 }

@@ -13,6 +13,8 @@ pub enum Method {
     Health,
     SessionStart,
     SessionEnd,
+    SessionList,
+    SessionGc,
     Snapshot,
     Action,
     Trace,
@@ -27,6 +29,8 @@ pub fn classify(method: &str) -> Method {
         "health" => Method::Health,
         "session/start" | "session_start" => Method::SessionStart,
         "session/end" | "session_end" => Method::SessionEnd,
+        "session/list" | "session_list" => Method::SessionList,
+        "session/gc" | "session_gc" => Method::SessionGc,
         "snapshot" => Method::Snapshot,
         "action" => Method::Action,
         "trace" => Method::Trace,
@@ -45,6 +49,7 @@ pub struct Permissions {
 pub struct MethodContext {
     pub platform: Platform,
     pub host_version: &'static str,
+    pub protocol_version: &'static str,
     pub uptime_ms: u64,
     pub invocations: u64,
     pub permissions: Permissions,
@@ -65,18 +70,34 @@ impl MethodError {
     }
 }
 
-pub fn handle(method: &str, _params: &Value, ctx: &MethodContext) -> Result<Value, MethodError> {
+pub fn handle(method: &str, params: &Value, ctx: &MethodContext) -> Result<Value, MethodError> {
     match classify(method) {
         Method::Status => Ok(json!({
             "host_version": ctx.host_version,
+            "protocol_version": ctx.protocol_version,
             "platform": ctx.platform.as_str(),
             "uptime_ms": ctx.uptime_ms,
             "invocations": ctx.invocations,
         })),
-        Method::Permissions => Ok(json!({
-            "accessibility": ctx.permissions.accessibility,
-            "screen_capture": ctx.permissions.screen_capture,
-        })),
+        Method::Permissions => {
+            let mut result = json!({
+                "accessibility": ctx.permissions.accessibility,
+                "screen_capture": ctx.permissions.screen_capture,
+                "prompted": false,
+            });
+            if params
+                .get("guide")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                result["guide"] = json!([
+                    "System Settings → Privacy & Security → Accessibility: enable the host/helper app",
+                    "System Settings → Privacy & Security → Screen Recording: enable the host/helper app",
+                    "Quit and relaunch the helper after granting permissions",
+                ]);
+            }
+            Ok(result)
+        }
         Method::Health => Ok(json!({
             "ok": ctx.permissions.accessibility,
             "platform": ctx.platform.as_str(),
@@ -88,6 +109,8 @@ pub fn handle(method: &str, _params: &Value, ctx: &MethodContext) -> Result<Valu
         )),
         Method::SessionStart
         | Method::SessionEnd
+        | Method::SessionList
+        | Method::SessionGc
         | Method::Snapshot
         | Method::Action
         | Method::Trace => Err(MethodError::new(
@@ -105,6 +128,7 @@ mod tests {
         MethodContext {
             platform: Platform::Macos,
             host_version: "1.4.0",
+            protocol_version: "1",
             uptime_ms: 42,
             invocations: 3,
             permissions: Permissions {
@@ -140,5 +164,53 @@ mod tests {
     fn unknown_method_fails_closed() {
         let err = handle("rm_rf", &Value::Null, &ctx()).unwrap_err();
         assert_eq!(err.code, "METHOD_NOT_FOUND");
+    }
+
+    // IT-003: permissions is data-only, never prompts, and can explain the fix.
+    #[test]
+    fn it_003_permissions_guide_is_data_only() {
+        let plain = handle("permissions", &Value::Null, &ctx()).unwrap();
+        assert_eq!(plain["prompted"], false);
+        assert!(plain.get("guide").is_none());
+        let guided = handle("permissions", &json!({"guide": true}), &ctx()).unwrap();
+        assert_eq!(guided["prompted"], false);
+        assert!(guided["guide"].as_array().unwrap().len() >= 2);
+    }
+
+    // IT-001 (status part): status carries every field AC-001-1 requires and
+    // answers from the already-initialized context without a round trip.
+    #[test]
+    fn it_001_status_reports_the_required_fields() {
+        let status = handle("status", &Value::Null, &ctx()).unwrap();
+        for key in [
+            "host_version",
+            "protocol_version",
+            "platform",
+            "uptime_ms",
+            "invocations",
+        ] {
+            assert!(status.get(key).is_some(), "status missing {key}");
+        }
+        assert_eq!(status["host_version"], "1.4.0");
+        assert_eq!(status["platform"], "macos");
+    }
+
+    // IT-002: initialization/state failures are structured errors, never panics.
+    #[test]
+    fn it_002_failures_are_structured() {
+        let not_ready = handle("session/start", &Value::Null, &ctx()).unwrap_err();
+        assert_eq!(not_ready.code, "NOT_READY");
+        let unknown = handle("initialize", &Value::Null, &ctx()).unwrap_err();
+        assert_eq!(unknown.code, "METHOD_NOT_FOUND");
+    }
+
+    // IT-050: all four session verbs are routed by the frozen method table.
+    #[test]
+    fn it_050_all_session_verbs_are_routed() {
+        for verb in ["session/start", "session/end", "session/list", "session/gc"] {
+            assert_ne!(classify(verb), Method::Unknown, "{verb}");
+            let err = handle(verb, &Value::Null, &ctx()).unwrap_err();
+            assert_eq!(err.code, "NOT_READY", "{verb}");
+        }
     }
 }

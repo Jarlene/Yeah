@@ -215,6 +215,22 @@ mod tests {
         assert!(decode_frame("{\"jsonrpc\":\"2.0\",\"method\":\"health\"}").is_err());
     }
 
+    // IT-001 (framing part): the 4 MiB frame limit is enforced before parse.
+    #[test]
+    fn it_001_four_mib_framing_limit_is_enforced() {
+        assert_eq!(MAX_MESSAGE_BYTES, 4 * 1024 * 1024);
+        let exactly = "x".repeat(MAX_MESSAGE_BYTES - 1);
+        let too_big = "x".repeat(MAX_MESSAGE_BYTES);
+        assert!(
+            decode_line(&exactly).is_err(),
+            "not JSON, but not oversized"
+        );
+        assert!(decode_line(&too_big)
+            .unwrap_err()
+            .message
+            .contains("exceeds"));
+    }
+
     #[test]
     fn response_round_trips_with_single_trailing_newline() {
         let response = Response::success(Some(json!("req-1")), json!({"ok": true}));

@@ -8,6 +8,7 @@ use crate::rpc::{
 };
 use crate::self_test::{self, SelfTestReport};
 use crate::state::{now_ms, HostState, HOST_VERSION, UPSTREAM_TAG};
+use crate::trace::TraceEvent;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -65,20 +66,6 @@ impl ApprovalGate for AllowApprovals {
     fn approve(&self, _tool: &str, _requirement: ApprovalRequirement) -> bool {
         true
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TraceEvent {
-    pub seq: u64,
-    pub ts_ms: u64,
-    pub method: String,
-    pub request_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<String>,
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub code: Option<String>,
-    pub duration_ms: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -431,6 +418,7 @@ impl Host {
                     0,
                     started,
                     None,
+                    params.agent_id.as_deref(),
                 ),
             );
         }
@@ -457,6 +445,7 @@ impl Host {
                     0,
                     started,
                     None,
+                    params.agent_id.as_deref(),
                 ),
             );
         }
@@ -492,6 +481,7 @@ impl Host {
             started.elapsed().as_millis() as u64,
             started,
             session.as_ref(),
+            params.agent_id.as_deref(),
         );
         if let Some(key) = &params.idempotency_key {
             self.idempotency.insert(key.clone(), response.clone());
@@ -1466,12 +1456,21 @@ impl Host {
         duration_ms: u64,
         _started: Instant,
         session: Option<&SessionId>,
+        agent: Option<&str>,
     ) -> Value {
         let serialized = serde_json::to_vec(&envelope)
             .map(|bytes| bytes.len())
             .unwrap_or(0);
         let ok = envelope.ok;
         let code = envelope.error.as_ref().map(|error| error.code.clone());
+        let disposition = serde_json::to_value(envelope.disposition)
+            .ok()
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| value.to_string())
+            });
         self.record_trace(
             "invoke",
             request_id.as_str(),
@@ -1479,6 +1478,9 @@ impl Host {
             ok,
             code,
             duration_ms,
+            session,
+            agent,
+            disposition,
         );
         let mut detail = BTreeMap::new();
         detail.insert("tool".into(), envelope.command.clone());
@@ -1513,16 +1515,24 @@ impl Host {
         ok: bool,
         code: Option<String>,
         duration_ms: u64,
+        session: Option<&SessionId>,
+        agent: Option<&str>,
+        disposition: Option<String>,
     ) {
+        let command = tool.clone();
         self.trace_seq += 1;
         self.trace.push(TraceEvent {
             seq: self.trace_seq,
             ts_ms: now_ms(),
+            session: session.map(|id| id.as_str().to_owned()),
+            agent: agent.map(str::to_owned),
             method: method.to_owned(),
             request_id: request_id.to_owned(),
             tool,
+            command,
             ok,
             code,
+            disposition,
             duration_ms,
         });
     }
@@ -1836,15 +1846,22 @@ mod tests {
         let (mut host, root, token, nonce) = host("concurrency", Platform::Macos);
         initialize(&mut host, &token, &nonce);
         host.set_inflight_for_test(DEFAULT_MAX_CONCURRENCY);
+        // IT-061: the 9th concurrent call is rejected in <=100 ms, no queueing.
+        let started = std::time::Instant::now();
         let response = call(
             &mut host,
             2,
             "invoke",
             json!({"request_id":"req-1","tool":"desktop_snapshot","args":{}}),
         );
+        let elapsed = started.elapsed();
         let envelope = response.result.unwrap()["envelope"].clone();
         assert_eq!(envelope["error"]["code"], "CONCURRENCY_LIMIT");
         assert_eq!(envelope["disposition"]["retry"], "safe");
+        assert!(
+            elapsed < std::time::Duration::from_millis(100),
+            "rejection took {elapsed:?}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -1943,6 +1960,63 @@ mod tests {
         let shutdown = call(&mut host, 3, "shutdown", json!({"grace_ms":0}));
         assert_eq!(shutdown.result.unwrap()["stopped"], true);
         assert!(host.shutdown_requested());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // IT-001 (handshake part): a wrong protocol version is rejected and the
+    // connection is closed, not silently downgraded.
+    #[test]
+    fn it_001_protocol_mismatch_is_rejected() {
+        let (mut host, root, token, nonce) = host("it001-protocol", Platform::Macos);
+        let request = decode_line(
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocol_version":2,"tool_contract_version":"1.0.0","nonce":"{nonce}","token":"{token}"}}}}"#
+            ),
+        )
+        .unwrap();
+        let response = host.handle(&request).unwrap();
+        let error = response.error.unwrap();
+        assert_eq!(error.code, HANDSHAKE_REJECTED);
+        assert_eq!(error.data.unwrap()["code"], "PROTOCOL_MISMATCH");
+        assert!(host.disconnected());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    // IT-051: dispatch trace records session, agent and command.
+    #[test]
+    fn it_051_dispatch_trace_carries_agent_and_session() {
+        let (mut host, root, token, nonce) = host("it051", Platform::Macos);
+        initialize(&mut host, &token, &nonce);
+        call(
+            &mut host,
+            2,
+            "session.create",
+            json!({"id":"s1","agent_id":"agent1"}),
+        );
+        let snapshot = call(
+            &mut host,
+            3,
+            "invoke",
+            json!({
+                "request_id":"req-1",
+                "session_id":"s1",
+                "agent_id":"agent1",
+                "tool":"desktop_snapshot",
+                "args":{"app":"TextEdit","window_id":"win-1"}
+            }),
+        );
+        assert!(snapshot.result.unwrap()["envelope"]["ok"]
+            .as_bool()
+            .unwrap());
+        let trace = call(&mut host, 4, "trace.query", json!({"limit":10}))
+            .result
+            .unwrap();
+        let event = &trace["events"][0];
+        assert_eq!(event["session"], "s1");
+        assert_eq!(event["agent"], "agent1");
+        assert_eq!(event["command"], "desktop_snapshot");
+        assert_eq!(event["tool"], "desktop_snapshot");
+        assert!(event["disposition"].is_string());
         let _ = std::fs::remove_dir_all(root);
     }
 }

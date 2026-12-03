@@ -168,6 +168,19 @@ impl SessionStore {
         sessions
     }
 
+    /// Count all sessions by status without the display-oriented `list` cap.
+    pub fn status_counts(&self) -> (usize, usize) {
+        let mut active = 0;
+        let mut ended = 0;
+        for session in self.sessions.values() {
+            match session.status {
+                SessionStatus::Active => active += 1,
+                SessionStatus::Ended => ended += 1,
+            }
+        }
+        (active, ended)
+    }
+
     pub fn add_snapshot(
         &mut self,
         session_id: &SessionId,

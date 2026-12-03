@@ -102,4 +102,11 @@ mod tests {
         assert!(store.resolve_ref(&first, &snap, &ok).is_ok());
         assert!(store.resolve_ref(&second, &snap, &ok).is_err());
     }
+
+    // CTR-055: the retention limits are the frozen 128/96 values.
+    #[test]
+    fn ctr_055_retention_limits_match_contract() {
+        assert_eq!(DEFAULT_RETENTION.trigger_at, 128);
+        assert_eq!(DEFAULT_RETENTION.keep, 96);
+    }
 }
