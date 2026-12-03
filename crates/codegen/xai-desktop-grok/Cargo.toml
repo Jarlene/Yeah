@@ -1,0 +1,12 @@
+[package]
+name = "xai-desktop-grok"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Grok tool adapters for the migrated agent-desktop computer-use surface"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+xai-desktop-core.workspace = true
+xai-desktop-platform.workspace = true

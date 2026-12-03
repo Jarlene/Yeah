@@ -875,6 +875,7 @@ pub fn tool_name_for_access(access: &AccessKind) -> String {
             xai_grok_tools::implementations::grok_build::SEND_SUBAGENT_MESSAGE_TOOL_NAME.to_owned()
         }
         AccessKind::Tool(name) => name.clone(),
+        AccessKind::Desktop(kind) => format!("desktop:{}", kind.as_str()),
     }
 }
 

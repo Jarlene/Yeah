@@ -96,6 +96,7 @@ pub(crate) const ALL_TOOL_KINDS: &[ToolKind] = &[
     ToolKind::GoalUpdate,
     ToolKind::Workflow,
     ToolKind::Feedback,
+    ToolKind::Desktop,
     ToolKind::Other,
 ];
 
@@ -143,6 +144,9 @@ pub(crate) fn kind_allowed(mode: CapabilityMode, kind: ToolKind) -> bool {
 
         // Integration dispatch.
         UseTool => matches!(mode, M::ReadWrite | M::Execute),
+
+        // Desktop automation (agent-desktop v1.4.0 migration).
+        Desktop => matches!(mode, M::ReadWrite | M::Execute),
 
         // Catch-all: only `All` mode keeps it (early-return above)
         Other => false,

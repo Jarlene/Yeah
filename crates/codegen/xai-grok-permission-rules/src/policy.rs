@@ -303,6 +303,7 @@ impl CompiledPolicy {
                         ToolFilter::WebFetch => "web_fetch",
                         ToolFilter::WebSearch => "web_search",
                         ToolFilter::AgentMessage => "agent_message",
+                        ToolFilter::Desktop(_) => "desktop",
                     };
                     let reason = match &rule.pattern {
                         Some(pattern) => format!(
@@ -574,6 +575,14 @@ fn tool_filter_matches(access: &AccessKind, filter: &ToolFilter) -> bool {
         ToolFilter::WebFetch => matches!(access, AccessKind::WebFetch(_)),
         ToolFilter::WebSearch => matches!(access, AccessKind::WebSearch(_)),
         ToolFilter::AgentMessage => matches!(access, AccessKind::AgentMessage { .. }),
+        // Tool/group/core filters need tool metadata that an `AccessKind` alone
+        // does not carry; the tool layer evaluates those through
+        // `DesktopFilter::matches`. At rule-engine level only the access class
+        // is decidable.
+        ToolFilter::Desktop(filter) => match access {
+            AccessKind::Desktop(kind) => filter.matches(*kind, "", "", false),
+            _ => false,
+        },
     }
 }
 
@@ -754,6 +763,18 @@ fn pattern_matches(
             }
             glob_matches(name, MatchContext::Freeform, cr.matcher) || name.starts_with(pattern)
         }
+        AccessKind::Desktop(kind) => match &cr.rule.tool {
+            // Tool/group/core scoping is resolved by the tool layer; only an
+            // access-class filter is decidable from the kind alone.
+            ToolFilter::Desktop(filter) => match filter {
+                crate::types::DesktopFilter::Access(expected) => expected == kind,
+                crate::types::DesktopFilter::Any => {
+                    glob_matches(kind.as_str(), MatchContext::Freeform, cr.matcher)
+                }
+                _ => true,
+            },
+            _ => glob_matches(kind.as_str(), MatchContext::Freeform, cr.matcher),
+        },
     }
 }
 
@@ -900,7 +921,11 @@ pub fn rule_is_catchall(rule: &PermissionRule) -> bool {
                 || opens_all(webfetch_probes())
                 || opens_all(agent_message_probes())
         }
-        ToolFilter::Read | ToolFilter::Edit | ToolFilter::Grep | ToolFilter::WebSearch => false,
+        ToolFilter::Read
+        | ToolFilter::Edit
+        | ToolFilter::Grep
+        | ToolFilter::WebSearch
+        | ToolFilter::Desktop(_) => false,
     }
 }
 

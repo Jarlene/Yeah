@@ -464,7 +464,10 @@ impl HeuristicPermissionClassifier {
             AccessKind::Edit(_)
             | AccessKind::MCPTool { .. }
             | AccessKind::AgentMessage { .. }
-            | AccessKind::Tool(_) => ClassifierVerdict::Block,
+            | AccessKind::Tool(_)
+            // Desktop actions are never auto-approved: the headed/act/batch
+            // classes need an explicit per-call prompt.
+            | AccessKind::Desktop(_) => ClassifierVerdict::Block,
             AccessKind::Read(_) | AccessKind::Grep { .. } | AccessKind::WebSearch(_) => {
                 ClassifierVerdict::Allow
             }
@@ -1238,6 +1241,7 @@ pub fn build_classifier_messages(
         AccessKind::WebSearch(_) => "web_search",
         AccessKind::AgentMessage { .. } => "agent_message",
         AccessKind::Tool(_) => "tool",
+        AccessKind::Desktop(_) => "desktop",
     };
     let proposed_action =
         format!("tool: {tool_name}\naccess_kind: {access_kind}\ndetail: {detail}");

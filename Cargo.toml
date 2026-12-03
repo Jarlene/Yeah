@@ -47,6 +47,11 @@ members = [
     "crates/codegen/xai-grok-markdown",
     "crates/codegen/xai-grok-markdown-core",
     "crates/codegen/xai-grok-mcp",
+    "crates/codegen/xai-desktop-core",
+    "crates/codegen/xai-desktop-platform",
+    "crates/codegen/xai-desktop-testkit",
+    "crates/codegen/xai-desktop-host",
+    "crates/codegen/xai-desktop-grok",
     "crates/codegen/xai-grok-memory",
     "crates/codegen/xai-grok-mermaid",
     "crates/codegen/xai-grok-models",
@@ -357,6 +362,11 @@ xai-grok-login = { path = "crates/codegen/xai-grok-login" }
 xai-grok-markdown = { path = "crates/codegen/xai-grok-markdown" }
 xai-grok-markdown-core = { path = "crates/codegen/xai-grok-markdown-core" }
 xai-grok-mcp = { path = "crates/codegen/xai-grok-mcp" }
+xai-desktop-core = { path = "crates/codegen/xai-desktop-core" }
+xai-desktop-platform = { path = "crates/codegen/xai-desktop-platform" }
+xai-desktop-testkit = { path = "crates/codegen/xai-desktop-testkit" }
+xai-desktop-host = { path = "crates/codegen/xai-desktop-host" }
+xai-desktop-grok = { path = "crates/codegen/xai-desktop-grok" }
 xai-grok-memory = { path = "crates/codegen/xai-grok-memory" }
 xai-grok-mermaid = { path = "crates/codegen/xai-grok-mermaid" }
 xai-grok-models = { path = "crates/codegen/xai-grok-models" }
