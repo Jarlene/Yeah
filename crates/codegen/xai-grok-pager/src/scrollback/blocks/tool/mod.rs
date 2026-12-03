@@ -1,3 +1,4 @@
+mod desktop;
 mod edit;
 mod execute;
 pub mod list_dir;
@@ -11,6 +12,7 @@ mod use_tool;
 mod web_fetch;
 mod web_search;
 
+pub use desktop::{DesktopStatus, DesktopToolBlock};
 pub use edit::{
     DiffLineOutput, DiffRenderConfig, EDIT_HL_MAX_BYTES, EDIT_HL_MAX_LINES, EditHighlightPhase,
     EditLineStyles, EditToolCallBlock, compute_file_scoped_styles, file_text_within_hl_caps,

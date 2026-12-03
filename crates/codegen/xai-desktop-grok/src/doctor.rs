@@ -485,4 +485,26 @@ mod tests {
         assert!(platform.detail.contains("observe/screenshot only"));
         let _ = fs::remove_dir_all(&root);
     }
+
+    // IT-123 / TC-013: doctor names the failing area and its category so a
+    // denial can be correlated with the trace/metric record without a second
+    // lookup.
+    #[test]
+    fn it_123_doctor_failure_carries_area_code_and_category() {
+        let root = temp_root("denied");
+        StateLayout::new(&root).ensure().unwrap();
+        let mut value = status(&root);
+        value["protocol_version"] = json!(2);
+        let report = diagnose_status(&value);
+        assert!(!report.ok);
+        let failed = report.failed();
+        assert!(failed.iter().any(|check| check.name == "protocol"));
+        assert!(report.codes().contains(&"PROTOCOL_MISMATCH"));
+        assert_eq!(
+            code_category("PERM_DENIED"),
+            ErrorCategory::Permission,
+            "doctor category must match the observability mapping"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 }

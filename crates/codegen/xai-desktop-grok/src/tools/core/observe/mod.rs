@@ -3,8 +3,6 @@
 use serde_json::{json, Value};
 use xai_desktop_core::contract;
 use xai_desktop_core::error::{DesktopError, DesktopErrorCode};
-use xai_desktop_core::ids::SessionId;
-use xai_desktop_core::path::StateLayout;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ObserveKind {
@@ -89,6 +87,8 @@ pub const TRACE_FIELDS: [&str; 9] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+    use xai_desktop_core::ids::SessionId;
+    use xai_desktop_core::path::StateLayout;
 
     // IT-010: a 1,000-node snapshot keeps every ref and reports complete.
     #[test]

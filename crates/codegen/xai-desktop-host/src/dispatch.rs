@@ -828,21 +828,43 @@ impl Host {
             "trace" => Ok(ok_exec(spec, self.trace_json(args), TrustMark::Trusted)),
             "batch" => self.batch(spec, args, session, request_id),
             "sandbox" => self.sandbox_exec(spec, args),
-            "notifications" | "cursor-overlay" | "skills" | "open-system-surface" => {
-                Ok(Execution {
-                    envelope: Envelope::failure(
-                        command,
-                        DesktopError::new(
-                            DesktopErrorCode::ActionNotSupported,
-                            format!("{} is not implemented by this host build", command),
-                        ),
-                        Disposition::NOT_DELIVERED_SAFE,
-                    ),
-                    summary: None,
-                    artifacts: Vec::new(),
-                    trust: TrustMark::Trusted,
-                })
+            "skills" => {
+                let topic = args
+                    .get("topic")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                match crate::handlers::utility::skills_get(topic) {
+                    Ok(guide) => Ok(ok_exec(spec, guide, TrustMark::Trusted)),
+                    Err(error) => Err(error),
+                }
             }
+            "open-system-surface" => {
+                let surface = args
+                    .get("surface")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                match crate::handlers::utility::system_surface_link(surface, self.platform) {
+                    Ok(link) => Ok(ok_exec(
+                        spec,
+                        json!({"surface": surface, "url": link, "opened": false}),
+                        TrustMark::Trusted,
+                    )),
+                    Err(error) => Err(error),
+                }
+            }
+            "notifications" | "cursor-overlay" => Ok(Execution {
+                envelope: Envelope::failure(
+                    command,
+                    DesktopError::new(
+                        DesktopErrorCode::ActionNotSupported,
+                        format!("{} is not implemented by this host build", command),
+                    ),
+                    Disposition::NOT_DELIVERED_SAFE,
+                ),
+                summary: None,
+                artifacts: Vec::new(),
+                trust: TrustMark::Trusted,
+            }),
             other => Ok(Execution {
                 envelope: Envelope::failure(
                     command,
@@ -1430,6 +1452,9 @@ impl Host {
         spec: &'static ToolSpec,
         args: &Value,
     ) -> Result<Execution, DesktopError> {
+        // Sandbox execution is macOS-only; a Windows/Linux request fails
+        // closed instead of silently running on the host (IT-133).
+        crate::handlers::utility::sandbox_gate(self.platform, std::env::consts::ARCH)?;
         if spec.subcommand != Some("exec") {
             return Ok(Execution {
                 envelope: Envelope::failure(
@@ -1639,6 +1664,7 @@ impl Host {
         }
         let mut steps = Vec::new();
         let mut failed = false;
+        let mut failed_indices = Vec::new();
         for item in items {
             let tool = item.get("tool").and_then(Value::as_str).unwrap_or_default();
             let item_args = item.get("args").cloned().unwrap_or_else(|| json!({}));
@@ -1665,7 +1691,10 @@ impl Host {
                     false,
                 ),
             };
-            failed |= !ok;
+            if !ok {
+                failed = true;
+                failed_indices.push(steps.len());
+            }
             steps.push(json!({"tool": tool, "ok": ok, "envelope": envelope}));
             if failed && stop_on_error {
                 break;
@@ -1673,7 +1702,12 @@ impl Host {
         }
         Ok(ok_exec(
             spec,
-            json!({"steps": steps, "count": steps.len(), "failed": failed}),
+            json!({
+                "steps": steps,
+                "count": steps.len(),
+                "failed": failed,
+                "failed_indices": failed_indices,
+            }),
             TrustMark::Mixed,
         ))
     }

@@ -6,6 +6,7 @@ pub mod discovery;
 pub mod envelope;
 pub mod error;
 pub mod hub;
+pub mod i18n;
 pub mod ids;
 pub mod output;
 pub mod path;

@@ -1,0 +1,16 @@
+[package]
+name = "xai-desktop-perf"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+[[bin]]
+name = "desktop-perf"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+xai-desktop-core.workspace = true
+xai-desktop-host.workspace = true
+xai-desktop-platform.workspace = true

@@ -1,4 +1,5 @@
-//! Twelve semantic interaction classes and their ordered `steps[]` contract.
+//! TASK-050 core interaction tools: twelve semantic action classes and their
+//! ordered `steps[]` contract.
 //!
 //! Upstream IDs: IT-020, IT-021, IT-022, IT-023, IT-024, IT-180, UT-180,
 //! CTR-016, CTR-020, CTR-022, TC-003.

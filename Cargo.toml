@@ -54,6 +54,8 @@ members = [
     "crates/codegen/xai-desktop-testkit",
     "crates/codegen/xai-desktop-host",
     "crates/codegen/xai-desktop-grok",
+    "benches/desktop",
+    "tests",
     "crates/codegen/xai-grok-memory",
     "crates/codegen/xai-grok-mermaid",
     "crates/codegen/xai-grok-models",

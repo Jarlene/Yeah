@@ -11,6 +11,7 @@ pub mod invoke;
 pub mod ipc;
 pub mod lifecycle;
 pub mod methods;
+pub mod observability;
 pub mod rpc;
 pub mod scheduler;
 pub mod self_test;

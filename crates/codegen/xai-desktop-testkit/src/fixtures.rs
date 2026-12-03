@@ -1,5 +1,7 @@
 //! Golden fixtures shared by contract and integration tests.
 
+pub mod injection;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 

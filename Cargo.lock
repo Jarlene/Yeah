@@ -13523,6 +13523,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "xai-desktop-perf"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "xai-desktop-core",
+ "xai-desktop-host",
+ "xai-desktop-platform",
+]
+
+[[package]]
 name = "xai-desktop-platform"
 version = "0.1.0"
 dependencies = [
@@ -13530,6 +13540,16 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "xai-desktop-core",
+]
+
+[[package]]
+name = "xai-desktop-root-tests"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "xai-desktop-core",
+ "xai-desktop-host",
+ "xai-desktop-testkit",
 ]
 
 [[package]]

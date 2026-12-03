@@ -1,6 +1,6 @@
 //! The 15 resident desktop tools, grouped by capability.
 
-pub mod app_window;
+pub mod interact;
 pub mod observe;
 pub mod registry;
 

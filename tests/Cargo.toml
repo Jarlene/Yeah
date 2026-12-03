@@ -1,0 +1,38 @@
+[package]
+name = "xai-desktop-root-tests"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "Apache-2.0"
+
+# The workspace root is virtual, so the card-mandated root-level integration
+# tests live in this package with explicit target paths:
+#   tests/security/audit_chain.rs  (TASK-036)
+#   tests/security/injection.rs    (TASK-074)
+#   tests/i18n.rs                  (TASK-078)
+autotests = false
+
+[lib]
+path = "lib.rs"
+
+[dependencies]
+serde_json.workspace = true
+xai-desktop-core.workspace = true
+xai-desktop-host.workspace = true
+xai-desktop-testkit.workspace = true
+
+[[test]]
+name = "audit_chain"
+path = "security/audit_chain.rs"
+
+[[test]]
+name = "injection"
+path = "security/injection.rs"
+
+[[test]]
+name = "i18n"
+path = "i18n.rs"
+
+[[test]]
+name = "docs"
+path = "docs.rs"

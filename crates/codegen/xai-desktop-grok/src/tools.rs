@@ -1,12 +1,13 @@
 //! Registration, listing and search over the desktop tool catalog.
 
+pub mod app_window;
 pub mod core;
 pub mod events;
 pub mod input;
-pub mod interaction;
 pub mod observation;
 pub mod registry;
 pub mod runtime;
+pub mod utility;
 
 use crate::families::{
     access_kind, desktop_tool_kind, tool_kind, tool_namespace, DesktopAccessKind, DesktopToolKind,
