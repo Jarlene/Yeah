@@ -115,7 +115,6 @@ mod tests {
 mod upstream_snapshot_tests {
     use std::collections::BTreeMap;
 
-    use super::*;
     use xai_desktop_core::contract::REFMAP_BYTES;
     use xai_desktop_core::error::DesktopErrorCode;
     use xai_desktop_core::ids::{AgentId, RefId, SessionId, SnapshotId};
