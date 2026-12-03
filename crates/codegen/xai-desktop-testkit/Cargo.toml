@@ -9,3 +9,6 @@ serde.workspace = true
 serde_json.workspace = true
 xai-desktop-core.workspace = true
 xai-desktop-platform.workspace = true
+
+[dev-dependencies]
+xai-desktop-host.workspace = true

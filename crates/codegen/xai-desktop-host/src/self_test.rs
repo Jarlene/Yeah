@@ -88,19 +88,23 @@ pub fn run(state: &HostState, platform: Platform, backend: &dyn PlatformBackend)
         detail: backend.variant().to_owned(),
     });
 
+    let versions = crate::version::check_runtime(platform, state.manifest().layout_version);
     checks.push(Check {
         name: "versions".into(),
-        ok: state.manifest().layout_version == xai_desktop_core::STATE_LAYOUT_VERSION
-            && xai_desktop_core::HOST_PROTOCOL_VERSION == 1
+        ok: versions.is_ok()
             && xai_desktop_core::ENVELOPE_VERSION == "2.7"
             && xai_desktop_core::TOOL_CONTRACT_VERSION == "1.0.0",
-        detail: format!(
-            "layout {} / protocol {} / envelope {} / contract {}",
-            state.manifest().layout_version,
-            xai_desktop_core::HOST_PROTOCOL_VERSION,
-            xai_desktop_core::ENVELOPE_VERSION,
-            xai_desktop_core::TOOL_CONTRACT_VERSION
-        ),
+        detail: match &versions {
+            Ok(()) => format!(
+                "layout {} / protocol {} / envelope {} / contract {} / upstream {}",
+                state.manifest().layout_version,
+                xai_desktop_core::HOST_PROTOCOL_VERSION,
+                xai_desktop_core::ENVELOPE_VERSION,
+                xai_desktop_core::TOOL_CONTRACT_VERSION,
+                crate::state::UPSTREAM_TAG
+            ),
+            Err(error) => format!("{}: {}", error.code, error.message),
+        },
     });
 
     let ok = checks.iter().all(|check| check.ok);

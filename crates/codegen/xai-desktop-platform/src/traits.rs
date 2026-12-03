@@ -70,6 +70,10 @@ pub enum SemanticAction {
         app: String,
         window_id: String,
     },
+    FocusElement {
+        app: Option<String>,
+        reference: String,
+    },
     Type {
         app: String,
         text: String,
@@ -81,6 +85,23 @@ pub enum SemanticAction {
     },
     Press {
         key: String,
+    },
+    Select {
+        reference: String,
+        value: String,
+    },
+    Toggle {
+        reference: String,
+    },
+    Scroll {
+        app: Option<String>,
+        window_id: Option<String>,
+        reference: Option<String>,
+        direction: String,
+        amount: u32,
+    },
+    ScrollTo {
+        reference: String,
     },
     FocusWindow {
         window_id: String,

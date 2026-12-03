@@ -1,11 +1,15 @@
 //! JSON-RPC method router and tool execution.
 
+use crate::cancel::CancellationRegistry;
+use crate::idempotency::IdempotencyCache;
+use crate::invoke;
 use crate::ipc::Transport;
 use crate::lifecycle::{InitializeParams, Lifecycle};
 use crate::rpc::{
     decode_line, encode_response, Request, Response, RpcError, HANDSHAKE_REJECTED, INVALID_PARAMS,
     METHOD_NOT_FOUND, METHOD_NOT_READY,
 };
+use crate::scheduler::Scheduler;
 use crate::self_test::{self, SelfTestReport};
 use crate::state::{now_ms, HostState, HOST_VERSION, UPSTREAM_TAG};
 use crate::trace::TraceEvent;
@@ -68,6 +72,47 @@ impl ApprovalGate for AllowApprovals {
     }
 }
 
+/// Process-level sandbox boundary. The production host has no sandbox
+/// provider wired yet, so `None` fails closed with `ACTION_NOT_SUPPORTED`.
+/// Integration tests inject a real subprocess runner to verify the mapping of
+/// stdout/exit code to the frozen result shape (IT-060).
+pub trait SandboxRunner: Send + Sync {
+    fn exec(
+        &self,
+        sandbox_id: &str,
+        argv: &[String],
+        cwd: Option<&str>,
+        stdin: Option<&str>,
+    ) -> Result<SandboxOutput, DesktopError>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    #[serde(rename = "isError")]
+    pub is_error: bool,
+}
+
+/// Progress/Terminal frames emitted for one invocation (IT-072).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InvocationEvent {
+    Progress {
+        request_id: String,
+        phase: String,
+        percent: u8,
+        message: String,
+    },
+    Terminal {
+        request_id: String,
+        ok: bool,
+    },
+}
+
+pub type EventSink = std::sync::Arc<dyn Fn(InvocationEvent) + Send + Sync>;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrustMark {
@@ -104,16 +149,17 @@ pub struct Host {
     trace: Vec<TraceEvent>,
     trace_seq: u64,
     active_requests: BTreeSet<RequestId>,
-    cancelled: BTreeSet<RequestId>,
+    cancelled: CancellationRegistry,
     completed: BTreeMap<RequestId, Value>,
-    idempotency: BTreeMap<String, Value>,
-    inflight: usize,
-    max_concurrency: usize,
+    idempotency: IdempotencyCache,
+    scheduler: Scheduler,
     latest_snapshot: BTreeMap<SessionId, SnapshotId>,
     latest_context: BTreeMap<SessionId, (Option<String>, Option<String>)>,
     snapshot_seq: u64,
     disconnect: bool,
     shutdown: bool,
+    sandbox: Option<Box<dyn SandboxRunner>>,
+    events: Option<EventSink>,
 }
 
 impl Host {
@@ -136,17 +182,40 @@ impl Host {
             trace: Vec::new(),
             trace_seq: 0,
             active_requests: BTreeSet::new(),
-            cancelled: BTreeSet::new(),
+            cancelled: CancellationRegistry::default(),
             completed: BTreeMap::new(),
-            idempotency: BTreeMap::new(),
-            inflight: 0,
-            max_concurrency: config.max_concurrency,
+            idempotency: IdempotencyCache::default(),
+            scheduler: Scheduler::new(config.max_concurrency),
             latest_snapshot: BTreeMap::new(),
             latest_context: BTreeMap::new(),
             snapshot_seq: 0,
             disconnect: false,
             shutdown: false,
+            sandbox: None,
+            events: None,
         }
+    }
+
+    pub fn with_sandbox(mut self, sandbox: Box<dyn SandboxRunner>) -> Self {
+        self.sandbox = Some(sandbox);
+        self
+    }
+
+    pub fn set_event_sink(&mut self, sink: EventSink) {
+        self.events = Some(sink);
+    }
+
+    fn emit(&self, event: InvocationEvent) {
+        if let Some(sink) = &self.events {
+            sink(event);
+        }
+    }
+
+    fn emit_terminal(&self, request_id: &RequestId, ok: bool) {
+        self.emit(InvocationEvent::Terminal {
+            request_id: request_id.as_str().to_owned(),
+            ok,
+        });
     }
 
     pub fn state(&self) -> &HostState {
@@ -224,7 +293,7 @@ impl Host {
     }
 
     pub fn set_inflight_for_test(&mut self, inflight: usize) {
-        self.inflight = inflight;
+        self.scheduler.set_inflight_for_test(inflight);
     }
 
     fn initialize(&mut self, id: Option<Value>, params: Option<Value>) -> Response {
@@ -266,7 +335,7 @@ impl Host {
                 json!({
                     "ok": true,
                     "uptime_ms": self.state.uptime_ms(),
-                    "active_calls": self.inflight,
+                    "active_calls": self.scheduler.inflight(),
                 }),
             ),
             "status" => Response::success(id, self.status_json()),
@@ -299,7 +368,7 @@ impl Host {
                 .and_then(Value::as_str)
             {
                 if let Ok(request_id) = RequestId::parse(request_id) {
-                    self.cancelled.insert(request_id);
+                    self.cancelled.mark(request_id);
                 }
             }
         }
@@ -333,7 +402,7 @@ impl Host {
             },
             "sessions": sessions.len(),
             "snapshots": snapshots,
-            "active_calls": self.inflight,
+            "active_calls": self.scheduler.inflight(),
             "self_test": report,
         })
     }
@@ -390,23 +459,43 @@ impl Host {
         let started = Instant::now();
 
         if let Some(key) = &params.idempotency_key {
-            if let Some(cached) = self.idempotency.get(key) {
-                return Response::success(id, cached.clone());
+            if let Some(cached) = self.idempotency.get(key).cloned() {
+                let ok = cached
+                    .get("envelope")
+                    .and_then(|envelope| envelope.get("ok"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.emit(InvocationEvent::Progress {
+                    request_id: request_id.as_str().to_owned(),
+                    phase: "start".into(),
+                    percent: 0,
+                    message: format!("idempotent replay of {}", params.tool),
+                });
+                self.emit_terminal(&request_id, ok);
+                return Response::success(id, cached);
             }
         }
 
-        if self.inflight >= self.max_concurrency {
+        if !self.scheduler.has_capacity() {
             let envelope = Envelope::failure(
                 params.tool.clone(),
                 DesktopError::new(
                     DesktopErrorCode::ConcurrencyLimit,
                     format!(
                         "{} calls in flight; limit {}",
-                        self.inflight, self.max_concurrency
+                        self.scheduler.inflight(),
+                        self.scheduler.limit()
                     ),
                 ),
                 Disposition::NOT_DELIVERED_SAFE,
             );
+            self.emit(InvocationEvent::Progress {
+                request_id: request_id.as_str().to_owned(),
+                phase: "start".into(),
+                percent: 0,
+                message: format!("dispatching {}", params.tool),
+            });
+            self.emit_terminal(&request_id, false);
             return Response::success(
                 id,
                 self.invoke_response(
@@ -434,6 +523,13 @@ impl Host {
                 ),
                 cancelled_disposition(access),
             );
+            self.emit(InvocationEvent::Progress {
+                request_id: request_id.as_str().to_owned(),
+                phase: "start".into(),
+                percent: 0,
+                message: format!("dispatching {}", params.tool),
+            });
+            self.emit_terminal(&request_id, false);
             return Response::success(
                 id,
                 self.invoke_response(
@@ -450,28 +546,49 @@ impl Host {
             );
         }
 
-        self.inflight += 1;
+        self.emit(InvocationEvent::Progress {
+            request_id: request_id.as_str().to_owned(),
+            phase: "start".into(),
+            percent: 0,
+            message: format!("dispatching {}", params.tool),
+        });
+        self.scheduler.try_enter();
         self.active_requests.insert(request_id.clone());
         let result = self.run_invocation(&params, &args, &request_id);
         self.active_requests.remove(&request_id);
-        self.inflight = self.inflight.saturating_sub(1);
+        self.scheduler.leave();
 
         let (envelope, summary, artifacts, trust, session) = match result {
             Ok((execution, session)) => (
-                execution.envelope,
+                invoke::cap_result(execution.envelope),
                 execution.summary,
                 execution.artifacts,
                 execution.trust,
                 Some(session),
             ),
             Err(error) => (
-                Envelope::failure(params.tool.clone(), error, Disposition::NOT_DELIVERED_SAFE),
+                invoke::cap_result(Envelope::failure(
+                    params.tool.clone(),
+                    error,
+                    Disposition::NOT_DELIVERED_SAFE,
+                )),
                 None,
                 Vec::new(),
                 TrustMark::Trusted,
                 None,
             ),
         };
+        self.emit(InvocationEvent::Progress {
+            request_id: request_id.as_str().to_owned(),
+            phase: "complete".into(),
+            percent: 100,
+            message: if envelope.ok {
+                "result ready".into()
+            } else {
+                "failure ready".into()
+            },
+        });
+        let terminal_ok = envelope.ok;
         let response = self.invoke_response(
             &request_id,
             envelope,
@@ -486,7 +603,9 @@ impl Host {
         if let Some(key) = &params.idempotency_key {
             self.idempotency.insert(key.clone(), response.clone());
         }
+        let terminal_request = request_id.clone();
         self.completed.insert(request_id, response.clone());
+        self.emit_terminal(&terminal_request, terminal_ok);
         Response::success(id, response)
     }
 
@@ -609,13 +728,14 @@ impl Host {
                 self.click(spec, args, session)
             }
             "type" | "press" | "set-value" | "clear" => self.keyboard(spec, args, session),
+            "focus" | "select" | "toggle" => self.element_action(spec, args, session),
+            "scroll" | "scroll-to" => self.scroll(spec, args, session),
             // These families are present in the registry but have no real
             // backend implementation yet. Returning a fixed success here was
             // a fake-result bug (review G-17); fail closed instead.
-            "scroll" | "scroll-to" | "hover" | "drag" | "mouse-move" | "mouse-click"
-            | "mouse-wheel" | "focus" | "select" | "toggle" | "check" | "uncheck" | "expand"
-            | "collapse" | "resize-window" | "move-window" | "minimize" | "maximize"
-            | "restore" => Ok(Execution {
+            "hover" | "drag" | "mouse-move" | "mouse-click" | "mouse-wheel" | "check"
+            | "uncheck" | "expand" | "collapse" | "resize-window" | "move-window" | "minimize"
+            | "maximize" | "restore" => Ok(Execution {
                 envelope: Envelope::failure(
                     command,
                     DesktopError::new(
@@ -683,7 +803,7 @@ impl Host {
                 json!({
                     "host_version": HOST_VERSION,
                     "platform": self.platform.as_str(),
-                    "active_calls": self.inflight,
+                    "active_calls": self.scheduler.inflight(),
                     "state_root": self.state.root().display().to_string(),
                 }),
                 TrustMark::Trusted,
@@ -707,7 +827,8 @@ impl Host {
             "session" => self.session_tool(spec, args),
             "trace" => Ok(ok_exec(spec, self.trace_json(args), TrustMark::Trusted)),
             "batch" => self.batch(spec, args, session, request_id),
-            "sandbox" | "notifications" | "cursor-overlay" | "skills" | "open-system-surface" => {
+            "sandbox" => self.sandbox_exec(spec, args),
+            "notifications" | "cursor-overlay" | "skills" | "open-system-surface" => {
                 Ok(Execution {
                     envelope: Envelope::failure(
                         command,
@@ -1130,6 +1251,265 @@ impl Host {
         self.act(spec, &action, TrustMark::Trusted)
     }
 
+    fn element_action(
+        &mut self,
+        spec: &'static ToolSpec,
+        args: &Value,
+        session: &SessionId,
+    ) -> Result<Execution, DesktopError> {
+        let reference = match args.get("ref").and_then(Value::as_str) {
+            Some(reference) => reference.to_owned(),
+            None => {
+                return Ok(Execution {
+                    envelope: Envelope::failure(
+                        spec.name,
+                        DesktopError::new(
+                            DesktopErrorCode::InvalidArgs,
+                            format!("{} requires ref", spec.family),
+                        ),
+                        Disposition::NOT_DELIVERED_SAFE,
+                    ),
+                    summary: None,
+                    artifacts: Vec::new(),
+                    trust: TrustMark::Trusted,
+                })
+            }
+        };
+        if let Err(error) = self.require_ref(session, &reference) {
+            return Ok(Execution {
+                envelope: Envelope::failure(
+                    spec.name,
+                    error.fresh_snapshot(),
+                    Disposition::NOT_DELIVERED_SAFE,
+                ),
+                summary: None,
+                artifacts: Vec::new(),
+                trust: TrustMark::Trusted,
+            });
+        }
+        let app = self
+            .latest_context
+            .get(session)
+            .and_then(|(app, _)| app.clone());
+        let action = match spec.family {
+            "focus" => SemanticAction::FocusElement { app, reference },
+            "select" => SemanticAction::Select {
+                reference,
+                value: args
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            },
+            "toggle" => SemanticAction::Toggle { reference },
+            other => {
+                return Ok(Execution {
+                    envelope: Envelope::failure(
+                        spec.name,
+                        DesktopError::new(
+                            DesktopErrorCode::ActionNotSupported,
+                            format!("{other} is not a semantic element action"),
+                        ),
+                        Disposition::NOT_DELIVERED_SAFE,
+                    ),
+                    summary: None,
+                    artifacts: Vec::new(),
+                    trust: TrustMark::Trusted,
+                })
+            }
+        };
+        self.act(spec, &action, TrustMark::Trusted)
+    }
+
+    fn scroll(
+        &mut self,
+        spec: &'static ToolSpec,
+        args: &Value,
+        session: &SessionId,
+    ) -> Result<Execution, DesktopError> {
+        let (app, window_id) = self
+            .latest_context
+            .get(session)
+            .cloned()
+            .unwrap_or((None, None));
+        let reference = args.get("ref").and_then(Value::as_str).map(str::to_owned);
+        if let Some(reference) = &reference {
+            if let Err(error) = self.require_ref(session, reference) {
+                return Ok(Execution {
+                    envelope: Envelope::failure(
+                        spec.name,
+                        error.fresh_snapshot(),
+                        Disposition::NOT_DELIVERED_SAFE,
+                    ),
+                    summary: None,
+                    artifacts: Vec::new(),
+                    trust: TrustMark::Trusted,
+                });
+            }
+        }
+        if spec.family == "scroll-to" {
+            let Some(reference) = reference else {
+                return Ok(Execution {
+                    envelope: Envelope::failure(
+                        spec.name,
+                        DesktopError::new(DesktopErrorCode::InvalidArgs, "scroll-to requires ref"),
+                        Disposition::NOT_DELIVERED_SAFE,
+                    ),
+                    summary: None,
+                    artifacts: Vec::new(),
+                    trust: TrustMark::Trusted,
+                });
+            };
+            return self.act(
+                spec,
+                &SemanticAction::ScrollTo { reference },
+                TrustMark::Trusted,
+            );
+        }
+        if app.is_none() && reference.is_none() {
+            return Ok(Execution {
+                envelope: Envelope::failure(
+                    spec.name,
+                    DesktopError::new(
+                        DesktopErrorCode::InvalidArgs,
+                        "scroll requires a ref or a prior snapshot",
+                    ),
+                    Disposition::NOT_DELIVERED_SAFE,
+                ),
+                summary: None,
+                artifacts: Vec::new(),
+                trust: TrustMark::Trusted,
+            });
+        }
+        let dx = args.get("dx").and_then(Value::as_i64).unwrap_or(0);
+        let dy = args.get("dy").and_then(Value::as_i64).unwrap_or(0);
+        let direction = if dx < 0 {
+            "left"
+        } else if dx > 0 {
+            "right"
+        } else if dy < 0 {
+            "up"
+        } else {
+            "down"
+        }
+        .to_owned();
+        let amount = args
+            .get("amount")
+            .and_then(Value::as_i64)
+            .map(|value| value.unsigned_abs() as u32)
+            .unwrap_or_else(|| dx.unsigned_abs().max(dy.unsigned_abs()).max(1) as u32);
+        self.act(
+            spec,
+            &SemanticAction::Scroll {
+                app,
+                window_id,
+                reference,
+                direction,
+                amount,
+            },
+            TrustMark::Trusted,
+        )
+    }
+
+    fn require_ref(&self, session: &SessionId, raw: &str) -> Result<(), DesktopError> {
+        let reference = RefId::parse(raw)
+            .map_err(|err| DesktopError::new(DesktopErrorCode::InvalidArgs, err.to_string()))?;
+        let Some(snapshot_id) = self.latest_snapshot.get(session) else {
+            return Err(DesktopError::new(
+                DesktopErrorCode::SnapshotNotFound,
+                "no snapshot in this session",
+            ));
+        };
+        self.sessions
+            .resolve_ref(session, snapshot_id, &reference)
+            .map(|_| ())
+    }
+
+    fn sandbox_exec(
+        &mut self,
+        spec: &'static ToolSpec,
+        args: &Value,
+    ) -> Result<Execution, DesktopError> {
+        if spec.subcommand != Some("exec") {
+            return Ok(Execution {
+                envelope: Envelope::failure(
+                    spec.name,
+                    DesktopError::new(
+                        DesktopErrorCode::ActionNotSupported,
+                        format!(
+                            "sandbox {} is not implemented",
+                            spec.subcommand.unwrap_or("")
+                        ),
+                    ),
+                    Disposition::NOT_DELIVERED_SAFE,
+                ),
+                summary: None,
+                artifacts: Vec::new(),
+                trust: TrustMark::Trusted,
+            });
+        }
+        let Some(runner) = self.sandbox.as_ref() else {
+            return Ok(Execution {
+                envelope: Envelope::failure(
+                    spec.name,
+                    DesktopError::new(
+                        DesktopErrorCode::ActionNotSupported,
+                        "no sandbox provider configured; refusing to fall back to the host",
+                    ),
+                    Disposition::NOT_DELIVERED_SAFE,
+                ),
+                summary: None,
+                artifacts: Vec::new(),
+                trust: TrustMark::Trusted,
+            });
+        };
+        let sandbox_id = args
+            .get("sandbox_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let argv: Vec<String> = args
+            .get("argv")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if argv.is_empty() {
+            return Ok(Execution {
+                envelope: Envelope::failure(
+                    spec.name,
+                    DesktopError::new(
+                        DesktopErrorCode::InvalidArgs,
+                        "sandbox exec requires a non-empty argv",
+                    ),
+                    Disposition::NOT_DELIVERED_SAFE,
+                ),
+                summary: None,
+                artifacts: Vec::new(),
+                trust: TrustMark::Trusted,
+            });
+        }
+        let cwd = args.get("cwd").and_then(Value::as_str);
+        let stdin = args.get("stdin").and_then(Value::as_str);
+        match runner.exec(sandbox_id, &argv, cwd, stdin) {
+            Ok(output) => Ok(ok_exec(
+                spec,
+                serde_json::to_value(&output).unwrap_or(Value::Null),
+                TrustMark::Trusted,
+            )),
+            Err(error) => Ok(Execution {
+                envelope: Envelope::failure(spec.name, error, Disposition::NOT_DELIVERED_SAFE),
+                summary: None,
+                artifacts: Vec::new(),
+                trust: TrustMark::Trusted,
+            }),
+        }
+    }
+
     fn act(
         &mut self,
         spec: &'static ToolSpec,
@@ -1307,7 +1687,7 @@ impl Host {
             return Response::failure(id, RpcError::new(INVALID_PARAMS, "invalid request_id"));
         };
         let active = self.active_requests.contains(&request_id);
-        self.cancelled.insert(request_id.clone());
+        self.cancelled.mark(request_id.clone());
         Response::success(
             id,
             json!({
@@ -1812,8 +2192,8 @@ mod tests {
         let (mut host, root, token, nonce) = host("failclosed", Platform::Macos);
         initialize(&mut host, &token, &nonce);
         for (id, tool, args) in [
-            (2u64, "desktop_scroll", json!({"ref":"ref-list","dy":3})),
-            (3u64, "desktop_hover", json!({"x":10,"y":20})),
+            (2u64, "desktop_hover", json!({"x":10,"y":20})),
+            (3u64, "desktop_mouse_move", json!({"x":10,"y":20})),
             (
                 4u64,
                 "desktop_drag",

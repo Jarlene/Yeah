@@ -160,7 +160,20 @@ impl PlatformBackend for InMemoryBackend {
                     return Err(PlatformError::AppNotFound(app.clone()));
                 }
             }
-            SemanticAction::Type { .. } | SemanticAction::Press { .. } => {}
+            SemanticAction::FocusElement { app, .. } => {
+                if let Some(app) = app {
+                    let state = self.state.lock().unwrap();
+                    if !state.apps.iter().any(|candidate| &candidate.name == app) {
+                        return Err(PlatformError::AppNotFound(app.clone()));
+                    }
+                }
+            }
+            SemanticAction::Select { .. }
+            | SemanticAction::Toggle { .. }
+            | SemanticAction::ScrollTo { .. }
+            | SemanticAction::Scroll { .. }
+            | SemanticAction::Type { .. }
+            | SemanticAction::Press { .. } => {}
         }
         let mut state = self.state.lock().unwrap();
         state.acts += 1;

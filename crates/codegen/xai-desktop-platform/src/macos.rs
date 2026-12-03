@@ -338,6 +338,13 @@ impl PlatformBackend for MacOsBackend {
                 args.push(window_id);
                 self.run(&args, None)?
             }
+            SemanticAction::FocusElement { app, reference } => {
+                let reference = match app {
+                    Some(app) => self.ref_for(app)?,
+                    None => reference.clone(),
+                };
+                self.run(&["focus", reference.as_str()], None)?
+            }
             SemanticAction::Type { app, text } => {
                 let reference = self.ref_for(app)?;
                 self.run(&["type", reference.as_str(), "--stdin"], Some(text))?
@@ -354,6 +361,46 @@ impl PlatformBackend for MacOsBackend {
                 self.run(&args, None)?
             }
             SemanticAction::Press { key } => self.run(&["press", key.as_str()], None)?,
+            SemanticAction::Select { reference, value } => {
+                self.run(&["select", reference.as_str(), value.as_str()], None)?
+            }
+            SemanticAction::Toggle { reference } => {
+                self.run(&["toggle", reference.as_str()], None)?
+            }
+            SemanticAction::Scroll {
+                app,
+                reference,
+                direction,
+                amount,
+                ..
+            } => {
+                let reference = match reference {
+                    Some(reference) => reference.clone(),
+                    None => {
+                        let app = app.as_deref().ok_or_else(|| {
+                            PlatformError::ElementNotFound(
+                                "scroll requires a ref or application scope".into(),
+                            )
+                        })?;
+                        self.ref_for(app)?
+                    }
+                };
+                let amount = amount.to_string();
+                self.run(
+                    &[
+                        "scroll",
+                        reference.as_str(),
+                        "--direction",
+                        direction.as_str(),
+                        "--amount",
+                        amount.as_str(),
+                    ],
+                    None,
+                )?
+            }
+            SemanticAction::ScrollTo { reference } => {
+                self.run(&["scroll-to", reference.as_str()], None)?
+            }
             SemanticAction::FocusWindow { window_id } => {
                 self.run(&["focus-window", "--window-id", window_id.as_str()], None)?
             }
