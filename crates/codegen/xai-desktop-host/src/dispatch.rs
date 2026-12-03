@@ -1921,6 +1921,7 @@ impl Host {
         })
     }
 
+    #[allow(clippy::too_many_arguments)] // mirrors the TraceEvent fields one-for-one
     fn record_trace(
         &mut self,
         method: &str,

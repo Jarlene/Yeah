@@ -195,12 +195,7 @@ impl Registry {
 /// Return the first duplicate in `names`, or `None` when all are unique.
 pub fn find_duplicate<'a>(names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let mut seen = std::collections::BTreeSet::new();
-    for name in names {
-        if !seen.insert(name) {
-            return Some(name);
-        }
-    }
-    None
+    names.into_iter().find(|name| !seen.insert(*name))
 }
 
 #[derive(Clone, Debug)]

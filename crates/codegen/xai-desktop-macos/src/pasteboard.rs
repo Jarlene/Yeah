@@ -18,6 +18,7 @@ pub fn get() -> Result<String, PlatformError> {
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
+#[allow(clippy::disallowed_methods)] // pbcopy is waited to completion before returning
 pub fn set(value: &str) -> Result<(), PlatformError> {
     let mut child = Command::new("pbcopy")
         .stdin(Stdio::piped())

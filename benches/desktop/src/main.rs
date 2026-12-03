@@ -103,9 +103,8 @@ fn run(args: &[String]) -> Result<(), String> {
 
     if selected("PT-003") {
         let mut host = build_host(&temp)?;
-        let mut id = 2;
         let mut samples = Vec::with_capacity(records);
-        for _ in 0..records {
+        for id in (2..).take(records) {
             let started = Instant::now();
             let response = invoke(
                 &mut host,
@@ -114,7 +113,6 @@ fn run(args: &[String]) -> Result<(), String> {
                 "desktop_snapshot",
                 json!({"app": "TextEdit"}),
             )?;
-            id += 1;
             let envelope = &response["result"]["envelope"];
             if envelope["ok"] != true {
                 return Err(format!("PT-003 snapshot failed: {envelope}"));

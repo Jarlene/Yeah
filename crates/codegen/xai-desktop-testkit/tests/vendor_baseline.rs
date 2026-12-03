@@ -5,10 +5,10 @@
 use std::path::{Path, PathBuf};
 
 fn vendor() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../third_party/agent-desktop")
-        .canonicalize()
-        .expect("vendor tree missing")
+    dunce::canonicalize(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../third_party/agent-desktop"),
+    )
+    .expect("vendor tree missing")
 }
 
 fn read(rel: &str) -> String {

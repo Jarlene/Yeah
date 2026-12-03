@@ -220,7 +220,7 @@ pub fn launch_program(
     allowlist: &[&str],
     approved: bool,
 ) -> Result<LaunchAttempt, DesktopError> {
-    let allowlisted = allowlist.iter().any(|entry| *entry == program);
+    let allowlisted = allowlist.contains(&program);
     if !allowlisted || !approved {
         return Err(DesktopError::new(
             DesktopErrorCode::PolicyDenied,

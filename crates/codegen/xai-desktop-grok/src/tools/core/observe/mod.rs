@@ -198,7 +198,9 @@ mod tests {
     fn ctr_055_retention_limits_are_frozen() {
         assert_eq!(contract::SNAPSHOTS_PER_SESSION, 128);
         assert_eq!(contract::SNAPSHOTS_AFTER_PRUNE, 96);
-        assert!(contract::SNAPSHOTS_AFTER_PRUNE < contract::SNAPSHOTS_PER_SESSION);
+        const {
+            assert!(contract::SNAPSHOTS_AFTER_PRUNE < contract::SNAPSHOTS_PER_SESSION);
+        }
     }
 
     #[test]

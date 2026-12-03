@@ -20,11 +20,7 @@ pub struct MetricBucket {
 
 impl MetricBucket {
     pub fn mean_ms(&self) -> u64 {
-        if self.count == 0 {
-            0
-        } else {
-            self.total_ms / self.count
-        }
+        self.total_ms.checked_div(self.count).unwrap_or(0)
     }
 }
 

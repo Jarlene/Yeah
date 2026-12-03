@@ -222,10 +222,7 @@ mod task011 {
             headed: true,
             active: true,
         });
-        assert!(matches!(
-            prepare("desktop_hover", json!({}), &subagent, &policy),
-            Ok(_)
-        ));
+        assert!(prepare("desktop_hover", json!({}), &subagent, &policy).is_ok());
     }
 
     // CTR-071: disabled/denied tools cannot be discovered through list or search.
@@ -302,10 +299,7 @@ mod task011 {
     #[test]
     fn it_075_registration_never_bypasses_approval() {
         let policy = DefaultPolicy::new(PolicyConfig::enabled());
-        assert!(matches!(
-            prepare("desktop_snapshot", json!({}), &ctx(), &policy),
-            Ok(_)
-        ));
+        assert!(prepare("desktop_snapshot", json!({}), &ctx(), &policy).is_ok());
         match prepare("desktop_click", json!({}), &ctx(), &policy) {
             Err(PrepareOutcome::NeedsApproval(required)) => {
                 assert_eq!(

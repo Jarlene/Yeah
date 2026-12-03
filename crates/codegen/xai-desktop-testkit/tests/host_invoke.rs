@@ -128,12 +128,14 @@ impl SandboxRunner for ProcessSandbox {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|err| {
-            xai_desktop_core::error::DesktopError::new(
-                xai_desktop_core::error::DesktopErrorCode::Internal,
-                format!("spawn sandbox process: {err}"),
-            )
-        })?;
+        let (mut child, _group) = xai_tty_utils::global_process_scope()
+            .spawn_std(command)
+            .map_err(|err| {
+                xai_desktop_core::error::DesktopError::new(
+                    xai_desktop_core::error::DesktopErrorCode::Internal,
+                    format!("spawn sandbox process: {err}"),
+                )
+            })?;
         if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
             pipe.write_all(input.as_bytes()).unwrap();
         }
@@ -217,6 +219,6 @@ fn it_070_policy_denied_tool_is_hidden_from_the_list() {
     let listed = xai_desktop_core::registry::listed(&ctx, &DenyClick);
     assert!(!listed.iter().any(|spec| spec.name == "desktop_click"));
     assert!(listed.iter().any(|spec| spec.name == "desktop_snapshot"));
-    assert!(listed.len() > 0);
+    assert!(!listed.is_empty());
     assert!(Registry::get("desktop_click").is_some());
 }

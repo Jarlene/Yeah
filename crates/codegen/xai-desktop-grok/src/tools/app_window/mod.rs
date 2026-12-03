@@ -345,7 +345,8 @@ mod tests {
     #[test]
     fn tc_005_launch_list_close_plan_and_audit_events() {
         for platform in [Platform::Macos, Platform::Windows] {
-            let plan = launch_close_plan(platform).expect(platform.as_str());
+            let plan =
+                launch_close_plan(platform).unwrap_or_else(|_| panic!("{}", platform.as_str()));
             assert_eq!(plan.len(), 3);
             assert_eq!(plan[0].tool, "desktop_launch");
             assert_eq!(plan[1].tool, "desktop_list_windows");

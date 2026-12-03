@@ -54,6 +54,7 @@ impl Helper {
         &self.path
     }
 
+    #[allow(clippy::disallowed_methods)] // child is waited to completion before returning
     pub fn run(&self, args: &[&str], stdin: Option<&str>) -> Result<CommandOutput, PlatformError> {
         let mut command = Command::new(&self.path);
         command

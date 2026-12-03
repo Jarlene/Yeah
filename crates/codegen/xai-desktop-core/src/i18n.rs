@@ -224,7 +224,8 @@ mod tests {
 
     #[test]
     fn privacy_disclosure_has_all_four_parts_and_is_local_by_default() {
-        assert!(PRIVACY.default_local);
+        let default_local = PRIVACY.default_local;
+        assert!(default_local);
         assert!(!PRIVACY.collected.is_empty());
         assert!(!PRIVACY.stored.is_empty());
         assert!(!PRIVACY.retention.is_empty());

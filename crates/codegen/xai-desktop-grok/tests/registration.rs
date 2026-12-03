@@ -169,7 +169,7 @@ fn it_004_registered_catalog_matches_golden() {
     assert_eq!(listed.len(), golden.len());
     for (tool, want) in listed.iter().zip(golden.iter()) {
         assert_eq!(tool.name, want.0, "id");
-        assert_eq!(tool.family.is_empty(), false);
+        assert!(!tool.family.is_empty());
         assert_eq!(tool.kind, want.3, "kind for {}", want.0);
         assert_eq!(tool.namespace, want.4, "namespace for {}", want.0);
         assert_eq!(tool.access, want.5, "access for {}", want.0);

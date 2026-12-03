@@ -178,7 +178,9 @@ mod tests {
     #[test]
     fn it_021_steps_are_semantic_only_in_headless_mode() {
         assert_eq!(steps_kind(), "semantic_api");
-        assert!(!PHYSICAL_SYNTHETIC_ENABLED);
+        const {
+            assert!(!PHYSICAL_SYNTHETIC_ENABLED);
+        }
     }
 
     // IT-022: press without an application scope is rejected, not delivered.

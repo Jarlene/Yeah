@@ -74,7 +74,9 @@ fn pkg_011_privacy_doc_states_local_default() {
     let text = doc("docs/desktop/privacy.md").to_ascii_lowercase();
     assert!(text.contains("local by default") || text.contains("stays on the local machine"));
     assert!(text.contains("nothing is uploaded by default"));
-    assert!(PRIVACY.default_local);
+    const {
+        assert!(PRIVACY.default_local);
+    }
     for part in [
         PRIVACY.collected,
         PRIVACY.stored,

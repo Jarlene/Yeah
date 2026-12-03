@@ -278,8 +278,8 @@ mod tests {
         let stored = store.get(&session).unwrap().snapshots().get(&id).unwrap();
         assert!(!stored.complete);
         assert_eq!(stored.identity_unproven_count, 1);
-        assert_eq!(
-            stored.refs["e1"].identity_unproven, true,
+        assert!(
+            stored.refs["e1"].identity_unproven,
             "IT-014 must preserve per-element identity_unproven"
         );
     }

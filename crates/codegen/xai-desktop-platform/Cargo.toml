@@ -9,6 +9,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 xai-desktop-core.workspace = true
+xai-tty-utils.workspace = true
 
 [[test]]
 name = "e2e_macos_textedit"

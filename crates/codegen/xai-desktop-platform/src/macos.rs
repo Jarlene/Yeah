@@ -59,13 +59,15 @@ impl CommandRunner for SystemCommandRunner {
             command.stdin(Stdio::piped());
         }
         command.stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = command.spawn().map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                PlatformError::NotSupported("agent-desktop binary not installed")
-            } else {
-                PlatformError::Internal(format!("spawn {program}: {err}"))
-            }
-        })?;
+        let (mut child, _group) = xai_tty_utils::global_process_scope()
+            .spawn_std(command)
+            .map_err(|err| {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    PlatformError::NotSupported("agent-desktop binary not installed")
+                } else {
+                    PlatformError::Internal(format!("spawn {program}: {err}"))
+                }
+            })?;
         if let (Some(input), Some(mut pipe)) = (stdin, child.stdin.take()) {
             pipe.write_all(input.as_bytes())
                 .map_err(|err| PlatformError::Internal(format!("write stdin: {err}")))?;
@@ -135,6 +137,12 @@ impl MacOsBackend {
     }
 }
 
+impl Default for MacOsBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 fn map_command_error(out: &CommandOutput) -> PlatformError {
     let stderr = out.stderr.trim();
     let envelope: Option<Value> = serde_json::from_str(out.stdout.trim()).ok();
@@ -200,11 +208,7 @@ fn parse_envelope(stdout: &str) -> Result<Value, PlatformError> {
     Ok(value)
 }
 
-fn walk_refs<'a>(
-    node: &'a Value,
-    out: &mut Vec<(String, RefEntry)>,
-    index: &mut u32,
-) -> Option<()> {
+fn walk_refs(node: &Value, out: &mut Vec<(String, RefEntry)>, index: &mut u32) -> Option<()> {
     if let Some(ref_id) = node.get("ref_id").and_then(Value::as_str) {
         *index += 1;
         let bounds = node
@@ -501,9 +505,11 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::Mutex as StdMutex;
 
+    type Calls = StdMutex<Vec<(String, Vec<String>, Option<String>)>>;
+
     #[derive(Default)]
     struct FakeRunner {
-        calls: StdMutex<Vec<(String, Vec<String>, Option<String>)>>,
+        calls: Calls,
         replies: StdMutex<VecDeque<CommandOutput>>,
     }
 
