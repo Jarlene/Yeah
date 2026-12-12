@@ -2,7 +2,8 @@
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -30,10 +31,15 @@ pub(crate) struct Repl {
     child: Child,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    stderr_task: Option<tokio::task::JoinHandle<()>>,
     group: Arc<ProcessGroup>,
     variables: BTreeMap<String, Value>,
     _scratch: tempfile::TempDir,
 }
+
+/// Keep only the tail of worker stderr so a crash report stays actionable.
+const STDERR_TAIL_BYTES: usize = 4096;
 
 impl Repl {
     pub(crate) async fn start() -> Result<Self, Error> {
@@ -50,7 +56,7 @@ impl Repl {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         let (mut child, group) = global_process_scope()
             .spawn(command)
             .map_err(worker_error)?;
@@ -62,18 +68,45 @@ impl Repl {
             .stdout
             .take()
             .ok_or_else(|| Error::Worker("No worker stdout".into()))?;
+        let stderr = Arc::new(Mutex::new(Vec::new()));
+        let stderr_task = child.stderr.take().map(|pipe| {
+            let stderr = Arc::clone(&stderr);
+            tokio::spawn(async move {
+                let mut pipe = pipe;
+                let mut chunk = [0u8; 1024];
+                while let Ok(read) = pipe.read(&mut chunk).await {
+                    if read == 0 {
+                        break;
+                    }
+                    let Ok(mut tail) = stderr.lock() else {
+                        return;
+                    };
+                    tail.extend_from_slice(&chunk[..read]);
+                    let excess = tail.len().saturating_sub(STDERR_TAIL_BYTES);
+                    if excess > 0 {
+                        tail.drain(..excess);
+                    }
+                }
+            })
+        });
         let mut repl = Self {
             child,
             input,
             output: BufReader::new(output),
+            stderr,
+            stderr_task,
             group,
             variables: BTreeMap::new(),
             _scratch: scratch,
         };
         match repl.receive().await? {
             WorkerFrame::Ready => Ok(repl),
-            WorkerFrame::Fault { error } => Err(Error::Worker(error)),
-            _ => Err(Error::Worker("Unexpected Evcxr startup frame".into())),
+            WorkerFrame::Fault { error } => Err(repl.worker_fault(error).await),
+            _ => {
+                Err(repl
+                    .worker_fault("Unexpected Evcxr startup frame".into())
+                    .await)
+            }
         }
     }
 
@@ -124,7 +157,7 @@ impl Repl {
                     }
                     return Ok(Evaluation { value, output });
                 }
-                WorkerFrame::Fault { error } => return Err(Error::Worker(error)),
+                WorkerFrame::Fault { error } => return Err(self.worker_fault(error).await),
                 WorkerFrame::Ready => {
                     return Err(Error::Worker("Unexpected Evcxr cell frame".into()));
                 }
@@ -151,11 +184,33 @@ impl Repl {
             .await
             .map_err(worker_error)?;
         if bytes.last() != Some(&b'\n') {
-            return Err(Error::Worker(
-                "Isolated Evcxr worker exited or emitted an invalid frame".into(),
-            ));
+            return Err(self
+                .worker_fault("Isolated Evcxr worker exited or emitted an invalid frame".into())
+                .await);
         }
         serde_json::from_slice(&bytes).map_err(worker_error)
+    }
+
+    /// Attach the worker's own diagnostics so failures inside the sandbox are
+    /// explainable instead of surfacing as a bare exit code.
+    async fn worker_fault(&mut self, message: String) -> Error {
+        let detail = self.stderr_tail().await;
+        if detail.is_empty() {
+            Error::Worker(message)
+        } else {
+            Error::Worker(format!("{message}\nJaz worker stderr:\n{detail}"))
+        }
+    }
+
+    async fn stderr_tail(&mut self) -> String {
+        if let Some(task) = self.stderr_task.take() {
+            let _ = tokio::time::timeout(Duration::from_millis(250), task).await;
+        }
+        let bytes = match self.stderr.lock() {
+            Ok(tail) => tail.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        };
+        String::from_utf8_lossy(&bytes).trim().to_owned()
     }
 }
 

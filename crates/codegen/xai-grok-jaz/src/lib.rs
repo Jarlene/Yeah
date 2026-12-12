@@ -118,7 +118,7 @@ impl Default for Limits {
             iterations: 12,
             depth: 3,
             tool_calls: 24,
-            timeout: Duration::from_secs(180),
+            timeout: Duration::from_secs(3600),
         }
     }
 }

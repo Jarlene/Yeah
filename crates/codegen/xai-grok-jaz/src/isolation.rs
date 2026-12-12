@@ -76,6 +76,19 @@ fn canonical_path(path: &Path, label: &str) -> Result<std::path::PathBuf, String
     dunce::canonicalize(path).map_err(|error| format!("Could not resolve {label}: {error}"))
 }
 
+/// Package-manager toolchains link their runtime libraries from the manager's
+/// prefix, outside the sysroot: Homebrew's rustc loads its `llvm` and `sqlite`
+/// formulae, so the prefix must be readable for the sandboxed worker to start.
+#[cfg(target_os = "macos")]
+fn package_manager_root(sysroot: &Path) -> Option<std::path::PathBuf> {
+    const PREFIXES: [&str; 2] = ["/opt/homebrew", "/usr/local"];
+    PREFIXES
+        .iter()
+        .map(Path::new)
+        .find(|prefix| prefix.is_dir() && sysroot.starts_with(prefix))
+        .map(|prefix| dunce::canonicalize(prefix).unwrap_or_else(|_| prefix.to_owned()))
+}
+
 #[cfg(target_os = "macos")]
 fn platform_command(
     executable: &Path,
@@ -109,6 +122,7 @@ fn platform_command(
             .iter()
             .filter_map(|root| dunce::canonicalize(root).ok()),
     );
+    roots.extend(package_manager_root(rust_sysroot));
     let policy = SandboxPolicy {
         read: ReadPolicy::Roots {
             roots,
@@ -225,6 +239,18 @@ mod tests {
             .unwrap_err()
             .contains("Could not resolve Jaz worker executable")
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn grants_the_package_manager_prefix_that_owns_the_toolchain() {
+        assert_eq!(package_manager_root(Path::new("/opt/rust-toolchain")), None);
+        if Path::new("/opt/homebrew").is_dir() {
+            assert_eq!(
+                package_manager_root(Path::new("/opt/homebrew/Cellar/rust/1.99.1")),
+                Some(dunce::canonicalize("/opt/homebrew").unwrap())
+            );
+        }
     }
 
     #[cfg(target_os = "macos")]

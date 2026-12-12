@@ -82,6 +82,12 @@ The binary artifact is named `xai-grok-pager`; official installs ship it as
 `grok`. On first launch it opens your browser to authenticate — see the
 [authentication guide](crates/codegen/xai-grok-pager/docs/user-guide/02-authentication.md).
 
+If you build in a separate Cargo target directory, publish its debug binary with
+`./scripts/publish-local-pager.sh /path/to/target/debug/xai-grok-pager`. The
+script verifies the staged build and atomically updates `target/debug/xai-grok-pager`.
+This avoids the cached code-signature failure that can occur when overwriting a
+previously launched executable in place on macOS.
+
 ## Jaz coding console
 
 Enter `/jaz` in a Grok Build session to open Jaz. Prompts ask the current Grok model
