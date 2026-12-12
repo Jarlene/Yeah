@@ -8,7 +8,7 @@ use futures_util::stream::Stream;
 
 use xai_grok_sampling_types::ConversationResponse;
 
-use crate::events::{SamplingErrorInfo, SamplingErrorKind, SamplingEvent};
+use crate::events::{SamplingChannel, SamplingErrorInfo, SamplingErrorKind, SamplingEvent};
 use crate::metrics::InferenceLatencyStats;
 
 /// Drain a [`SamplingEvent`] stream, returning the final response.
@@ -17,6 +17,16 @@ use crate::metrics::InferenceLatencyStats;
 pub async fn collect_response(
     stream: impl Stream<Item = SamplingEvent>,
 ) -> Result<(ConversationResponse, InferenceLatencyStats), SamplingErrorInfo> {
+    collect_response_with_text_deltas(stream, |_| async {}).await
+}
+
+pub(crate) async fn collect_response_with_text_deltas<F>(
+    stream: impl Stream<Item = SamplingEvent>,
+    mut on_text: impl FnMut(&str) -> F,
+) -> Result<(ConversationResponse, InferenceLatencyStats), SamplingErrorInfo>
+where
+    F: Future<Output = ()>,
+{
     tokio::pin!(stream);
 
     while let Some(event) = stream.next().await {
@@ -25,7 +35,11 @@ pub async fn collect_response(
                 response, metrics, ..
             } => return Ok((*response, metrics)),
             SamplingEvent::Failed { error, .. } => return Err(error),
-            // Drop intermediate events; this is a buffered collector.
+            SamplingEvent::ChannelToken {
+                channel: SamplingChannel::Text,
+                text,
+                ..
+            } => on_text(&text).await,
             _ => {}
         }
     }

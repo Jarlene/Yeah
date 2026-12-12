@@ -50,7 +50,7 @@ async fn jaz_mode_cancels_and_recovers_in_tui() {
         &content,
         "hold a Jaz model step at its terminal event",
         "JAZ_TEST_BLOCKED_STEP",
-        r#"finish("JAZ_CANCEL_SHOULD_NOT_COMPLETE");"#,
+        r#"finish(concat!("JAZ_CANCEL_", "SHOULD_NOT_COMPLETE"));"#,
         true,
     );
     submit(&mut harness, "/jaz JAZ_TEST_BLOCKED_STEP");
@@ -220,7 +220,7 @@ fn verify_jaz_session(content: &ContentController, harness: &mut PtyHarness) {
         "inspect the user's variable",
         PROMPT,
         r#"println!("JAZ_OBSERVATION_{}", seed);"#,
-        false,
+        true,
     );
     // Narrow the second response to the actual evaluated output. The preceding
     // model message uses an expression, so its source cannot match this marker.
@@ -232,8 +232,22 @@ fn verify_jaz_session(content: &ContentController, harness: &mut PtyHarness) {
         false,
     );
     submit(harness, PROMPT);
+    // The model's terminal event is still held by the mock. Its source must
+    // already be visible in the TUI and the cell must not have run yet.
+    harness
+        .wait_for_text(r#"println!("JAZ_OBSERVATION_{}", seed);"#, TIMEOUT)
+        .expect("model source displayed before the inference response completes");
+    let writing = harness.full_text();
+    assert!(writing.contains("Jaz is writing Rust"));
+    assert!(!writing.contains(OBSERVATION));
+    for expectation in &first {
+        expectation.release();
+    }
     wait(harness, r#""calculated": 42"#);
-    assert!(harness.full_text().contains("Jaz result"));
+    let transcript = harness.full_text();
+    assert!(transcript.contains("Jaz is running Rust"));
+    assert!(transcript.contains("Jaz observation"));
+    assert!(transcript.contains("Jaz result"));
     assert_step(&first);
     assert_step(&second);
 

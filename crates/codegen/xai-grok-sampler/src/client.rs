@@ -2163,6 +2163,23 @@ impl SamplingClient {
         request: ConversationRequest,
         idle_timeout: std::time::Duration,
     ) -> Result<ConversationResponse> {
+        self.conversation_collect_with_text_deltas(request, idle_timeout, |_| async {})
+            .await
+    }
+
+    /// Collect a response while forwarding its visible assistant text deltas.
+    /// Reasoning and tool arguments are excluded from the callback.
+    pub async fn conversation_collect_with_text_deltas<F>(
+        &self,
+        request: ConversationRequest,
+        idle_timeout: std::time::Duration,
+        on_text: impl FnMut(&str) -> F,
+    ) -> Result<ConversationResponse>
+    where
+        F: Future<Output = ()>,
+    {
+        use crate::stream::collect_response_with_text_deltas;
+
         let request_id = crate::types::RequestId::random();
         let length_policy = request.length_policy;
         let result = match self.api_backend() {
@@ -2170,18 +2187,18 @@ impl SamplingClient {
                 let (raw, meta) = self.conversation_stream(request).await?;
                 let events =
                     crate::stream::stream_chat_completions(raw, meta, request_id, idle_timeout);
-                crate::stream::collect_response(events).await
+                collect_response_with_text_deltas(events, on_text).await
             }
             ApiBackend::Responses => {
                 let (raw, meta, doom_loop) = self.conversation_stream_responses(request).await?;
                 let events =
                     crate::stream::stream_responses(raw, meta, request_id, idle_timeout, doom_loop);
-                crate::stream::collect_response(events).await
+                collect_response_with_text_deltas(events, on_text).await
             }
             ApiBackend::Messages => {
                 let (raw, meta) = self.conversation_stream_messages(request).await?;
                 let events = crate::stream::stream_messages(raw, meta, request_id, idle_timeout);
-                crate::stream::collect_response(events).await
+                collect_response_with_text_deltas(events, on_text).await
             }
         };
         let response = result

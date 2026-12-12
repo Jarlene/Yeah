@@ -155,6 +155,7 @@ impl SessionActor {
     }
 
     async fn run_jaz(&self, command: JazCommand<'_>) -> PromptTurnResult {
+        let manual = matches!(command, JazCommand::Code(_));
         let intent = match command {
             JazCommand::Code(text) | JazCommand::Prompt(text) => text,
             _ => unreachable!("Jaz control commands are routed before evaluation"),
@@ -204,7 +205,7 @@ impl SessionActor {
                                 self.execute_jaz_tool(&name, arguments, model, intent).await;
                             let _ = reply.send(result);
                         }
-                        Request::Event(event) => self.render_jaz_event(event).await,
+                        Request::Event(event) => self.render_jaz_event(event, manual).await,
                     }
                 }
             };
@@ -216,10 +217,11 @@ impl SessionActor {
             }
         };
         while let Ok(Request::Event(event)) = pending.try_recv() {
-            self.render_jaz_event(event).await;
+            self.render_jaz_event(event, manual).await;
         }
         let response = result.unwrap_or_else(|error| format!("**Jaz error**\n\n{error}"));
-        self.send_host_turn_slash_command_output(&response).await;
+        self.send_host_turn_slash_command_output(&format!("\n\n{response}"))
+            .await;
         ok_end_turn(0, None)
     }
 
@@ -262,46 +264,101 @@ impl SessionActor {
             x_grok_agent_id: Some(xai_grok_telemetry::id::agent_id()),
             ..Default::default()
         };
+        let mut preview = JazCodePreview::default();
         let response = sampling
             .client
-            .conversation_collect_with_idle_timeout(request, self.inference_idle_timeout)
+            .conversation_collect_with_text_deltas(request, self.inference_idle_timeout, |delta| {
+                let chunk = preview.push(delta);
+                async move {
+                    if !chunk.is_empty() {
+                        self.send_host_turn_slash_command_output(&chunk).await;
+                    }
+                }
+            })
             .await
             .map_err(|error| error.to_string())?;
-        Ok(response.assistant_text())
+        let source = response.assistant_text();
+        // Some providers can return final text without streaming deltas.
+        if preview.shown == 0 {
+            let chunk = preview.push(&source);
+            if !chunk.is_empty() {
+                self.send_host_turn_slash_command_output(&chunk).await;
+            }
+        }
+        Ok(source)
     }
 
-    async fn render_jaz_event(&self, event: Event) {
+    async fn render_jaz_event(&self, event: Event, manual: bool) {
         let message = match event {
             Event::ReplRestarted { depth: 0 } => {
                 "\n\n_Jaz restarted the Rust REPL after an interrupted cell. The variables were cleared._\n"
                     .to_owned()
             }
-            Event::ModelStarted { depth: 0 } => "\n\n_Jaz is requesting code._\n".to_owned(),
-            Event::CodeStarted { depth, source } => {
-                let heading = if depth == 0 {
-                    "Jaz code"
-                } else {
-                    "Jaz child code"
-                };
-                format!("\n\n**{heading}**\n\n{}\n", code_preview(&source))
-            }
+            Event::ModelStarted { depth: 0 } => "\n\n**Jaz is writing Rust**\n\n".to_owned(),
+            Event::ModelStarted { .. } => "\n\n**Jaz child is writing Rust**\n\n".to_owned(),
+            Event::CodeStarted { .. } => "\n\n_Jaz is running Rust._\n".to_owned(),
             Event::CodeFinished {
                 error: Some(error), ..
-            } => {
+            } if !manual => {
                 format!("\n\n**Jaz observation**\n\n{}\n", code_preview(&error))
             }
             Event::CodeFinished {
+                depth,
                 evaluation: Some(evaluation),
+                finished,
                 ..
-            } if !evaluation.output.is_empty() => {
-                format!(
-                    "\n\n**Jaz observation**\n\n{}\n",
-                    code_preview(&evaluation.output.join("\n"))
-                )
+            } if !manual => {
+                let mut output = evaluation.output.join("\n");
+                if (!finished || depth > 0) && !evaluation.value.is_null() {
+                    if !output.is_empty() {
+                        output.push('\n');
+                    }
+                    output.push_str(&evaluation.value.to_string());
+                }
+                if output.is_empty() {
+                    return;
+                }
+                format!("\n\n**Jaz observation**\n\n{}\n", code_preview(&output))
             }
             _ => return,
         };
         self.send_host_turn_slash_command_output(&message).await;
+    }
+}
+
+#[derive(Default)]
+struct JazCodePreview {
+    shown: usize,
+    line_start: bool,
+    truncated: bool,
+}
+
+impl JazCodePreview {
+    fn push(&mut self, delta: &str) -> String {
+        const LIMIT: usize = 32 * 1024;
+        let mut chunk = String::new();
+        for ch in delta
+            .chars()
+            .filter(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'))
+        {
+            if self.shown == LIMIT {
+                if !self.truncated {
+                    if self.line_start {
+                        chunk.push_str("    ");
+                    }
+                    chunk.push('…');
+                    self.truncated = true;
+                }
+                break;
+            }
+            if (self.shown == 0 || self.line_start) && ch != '\n' {
+                chunk.push_str("    ");
+            }
+            chunk.push(ch);
+            self.shown += 1;
+            self.line_start = ch == '\n';
+        }
+        chunk
     }
 }
 
@@ -362,6 +419,24 @@ fn clean_preview(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_rust_preserves_indentation_across_chunks() {
+        let mut preview = JazCodePreview::default();
+        let source = [
+            "let value = ",
+            "42;\n",
+            "    ",
+            "println!(\"{value}\");\u{1b}",
+        ]
+        .into_iter()
+        .map(|delta| preview.push(delta))
+        .collect::<String>();
+        assert_eq!(
+            source,
+            "    let value = 42;\n        println!(\"{value}\");"
+        );
+    }
 
     #[test]
     fn jaz_commands_keep_code_layout_and_distinguish_controls_from_prompts() {

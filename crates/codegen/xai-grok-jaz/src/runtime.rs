@@ -327,14 +327,15 @@ impl Runner {
             source: source.to_owned(),
         });
         let result = self.evaluate(state, source, depth).await;
-        let (evaluation, error) = match &result {
-            Ok((evaluation, _)) => (Some(evaluation.clone()), None),
-            Err(error) => (None, Some(error.to_string())),
+        let (evaluation, error, finished) = match &result {
+            Ok((evaluation, finished)) => (Some(evaluation.clone()), None, *finished),
+            Err(error) => (None, Some(error.to_string()), false),
         };
         self.host.event(Event::CodeFinished {
             depth,
             evaluation,
             error,
+            finished,
         });
         result
     }

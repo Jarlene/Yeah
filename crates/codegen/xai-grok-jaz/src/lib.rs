@@ -58,6 +58,7 @@ pub enum Event {
         depth: usize,
         evaluation: Option<Evaluation>,
         error: Option<String>,
+        finished: bool,
     },
     InvokeFinished {
         depth: usize,
