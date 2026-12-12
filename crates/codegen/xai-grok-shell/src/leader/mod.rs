@@ -819,7 +819,7 @@ pub enum ConnectionError {
     #[error("Reconnection cancelled")]
     Cancelled,
     #[error(
-        "leader at {} does not support Jaz. Choose a Jaz-enabled --leader-socket, \
+        "leader at {} does not support the Evcxr Jaz runtime. Choose a compatible --leader-socket, \
          remove the socket override, or use --no-leader",
         .0.display()
     )]
@@ -1716,7 +1716,7 @@ async fn connect_to_leader(
         .registration()
         .leader_capabilities
         .as_ref()
-        .is_some_and(|caps| caps.jaz_v1)
+        .is_some_and(|caps| caps.jaz_v2)
     {
         client.cancel();
         return Err(ConnectionError::MissingJazCapability(
@@ -2089,11 +2089,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_version_leader_without_jaz_is_refused_and_left_running() {
+    async fn same_version_leader_without_evcxr_jaz_is_refused_and_left_running() {
         let temp = TempDir::new().unwrap();
         let socket = temp.path().join("pre-jaz.sock");
         let mut caps = fake_caps(true, true);
-        caps.jaz_v1 = false;
+        caps.jaz_v2 = false;
         let fake = spawn_fake_leader(
             socket.clone(),
             FakeLeaderBehavior::Normal {
@@ -2110,7 +2110,7 @@ mod tests {
         )
         .await;
         let Err(error) = result else {
-            panic!("a pre-Jaz leader must not be adopted");
+            panic!("a leader without Evcxr Jaz must not be adopted");
         };
         assert!(is_terminal_refusal(&error));
         assert!(!is_connect_level_failure(&error));

@@ -247,9 +247,9 @@ pub struct LeaderCapabilities {
     /// `false` on leaders built without that support, which answer those commands with a `ControlError`.
     #[serde(default)]
     pub cursor_worker: bool,
-    /// Whether this build implements native Jaz sessions.
+    /// Whether this build implements the Evcxr Jaz runtime.
     #[serde(default)]
-    pub jaz_v1: bool,
+    pub jaz_v2: bool,
 }
 
 /// Prefix of the `last_error` a `stopped_link_required` door reports: the worker crate's
@@ -834,7 +834,7 @@ mod tests {
                 workspace_exposure: true,
                 relaunch_v1: true,
                 cursor_worker: true,
-                jaz_v1: true,
+                jaz_v2: true,
             }),
         };
 
@@ -854,17 +854,22 @@ mod tests {
                     workspace_exposure: true,
                     relaunch_v1: true,
                     cursor_worker: true,
-                    jaz_v1: true,
+                    jaz_v2: true,
                 }),
             } if profile_formats == vec![ProfileArtifactFormat::Svg]
         ));
     }
 
     #[test]
-    fn older_leader_capabilities_default_to_no_jaz() {
-        let caps: LeaderCapabilities = serde_json::from_str(r#"{"control_v1":true}"#).unwrap();
-        assert!(caps.control_v1);
-        assert!(!caps.jaz_v1);
+    fn older_leader_capabilities_default_to_no_evcxr_jaz() {
+        for json in [
+            r#"{"control_v1":true}"#,
+            r#"{"control_v1":true,"jaz_v1":true}"#,
+        ] {
+            let caps: LeaderCapabilities = serde_json::from_str(json).unwrap();
+            assert!(caps.control_v1);
+            assert!(!caps.jaz_v2);
+        }
     }
 
     #[test]

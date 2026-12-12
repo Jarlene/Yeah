@@ -109,7 +109,7 @@ impl SessionActor {
         let reply = match JazCommand::parse(input) {
             JazCommand::Open => {
                 self.jaz.active.set(true);
-                "**Jaz mode active**\n\nSend a task, use `/jaz code <Rhai>` to evaluate code, \
+                "**Jaz mode active**\n\nSend a task, use `/jaz code <Rust>` to evaluate code, \
                  `/jaz vars` to inspect variables, or `/jaz exit` to return to Grok."
                     .to_owned()
             }
@@ -126,7 +126,7 @@ impl SessionActor {
                 self.jaz.session.lock().await.clear();
                 "Jaz variables and history cleared.".to_owned()
             }
-            JazCommand::Help => "Usage: `/jaz [task | code <Rhai> | vars | clear | exit]`".into(),
+            JazCommand::Help => "Usage: `/jaz [task | code <Rust> | vars | clear | exit]`".into(),
             command => return self.run_jaz(command).await,
         };
         self.send_host_turn_slash_command_output(&reply).await;
@@ -272,6 +272,10 @@ impl SessionActor {
 
     async fn render_jaz_event(&self, event: Event) {
         let message = match event {
+            Event::ReplRestarted { depth: 0 } => {
+                "\n\n_Jaz restarted the Rust REPL after an interrupted cell. The variables were cleared._\n"
+                    .to_owned()
+            }
             Event::ModelStarted { depth: 0 } => "\n\n_Jaz is requesting code._\n".to_owned(),
             Event::CodeStarted { depth, source } => {
                 let heading = if depth == 0 {

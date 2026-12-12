@@ -1,253 +1,312 @@
-use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+//! Parent-side transport for the isolated Evcxr worker.
 
-use rhai::{Dynamic, Engine, EvalAltResult, ImmutableString, OptimizationLevel, Position, Scope};
-use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
 
-use crate::runtime::{MAX_VALUE_BYTES, Runner, check_value_size, truncate};
-use crate::{Error, Evaluation, Namespace};
+use async_trait::async_trait;
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use xai_tty_utils::{ProcessGroup, global_process_scope};
 
-const MAX_OUTPUT_BYTES: usize = 8 * 1024;
-const MAX_OUTPUT_LINES: usize = 128;
-const MAX_FUNCTION_SOURCE_BYTES: usize = 32 * 1024;
-const MAX_FUNCTION_CELLS: usize = 32;
-const MAX_OBJECT_DEPTH: usize = 32;
-const MAX_VARIABLES: usize = 128;
+use crate::isolation::isolated_command;
+use crate::worker::{MAX_FRAME, ParentFrame, WorkerFrame, display_value};
+use crate::{Error, Evaluation};
 
-type ScriptResult<T> = Result<T, Box<EvalAltResult>>;
-
-#[derive(Default)]
-struct Output {
-    lines: Vec<String>,
-    bytes: usize,
+pub(crate) enum HostRequest {
+    Finish(Value),
+    Tool { name: String, arguments: Value },
+    Invoke { task: String, inputs: Value },
 }
 
-impl Output {
-    fn push(&mut self, line: &str) {
-        let remaining = MAX_OUTPUT_BYTES.saturating_sub(self.bytes);
-        if self.lines.len() >= MAX_OUTPUT_LINES || remaining < 16 {
-            return;
+#[async_trait]
+pub(crate) trait Callback {
+    async fn request(&mut self, request: HostRequest) -> Result<Value, Error>;
+}
+
+pub(crate) struct Repl {
+    child: Child,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    group: Arc<ProcessGroup>,
+    variables: BTreeMap<String, Value>,
+    _scratch: tempfile::TempDir,
+}
+
+impl Repl {
+    pub(crate) async fn start() -> Result<Self, Error> {
+        let executable = std::env::current_exe().map_err(worker_error)?;
+        let root = rust_sysroot().await?;
+        let scratch = tempfile::Builder::new()
+            .prefix("grok-jaz-")
+            .tempdir()
+            .map_err(worker_error)?;
+        let mut command =
+            isolated_command(&executable, scratch.path(), &root).map_err(Error::Worker)?;
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let (mut child, group) = global_process_scope()
+            .spawn(command)
+            .map_err(worker_error)?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| Error::Worker("No worker stdin".into()))?;
+        let output = child
+            .stdout
+            .take()
+            .ok_or_else(|| Error::Worker("No worker stdout".into()))?;
+        let mut repl = Self {
+            child,
+            input,
+            output: BufReader::new(output),
+            group,
+            variables: BTreeMap::new(),
+            _scratch: scratch,
+        };
+        match repl.receive().await? {
+            WorkerFrame::Ready => Ok(repl),
+            WorkerFrame::Fault { error } => Err(Error::Worker(error)),
+            _ => Err(Error::Worker("Unexpected Evcxr startup frame".into())),
         }
-        let line = truncate(line.to_owned(), remaining);
-        self.bytes += line.len() + 1;
-        self.lines.push(line);
+    }
+
+    pub(crate) fn variables(&self) -> &BTreeMap<String, Value> {
+        &self.variables
+    }
+
+    pub(crate) async fn evaluate(
+        &mut self,
+        source: &str,
+        callback: &mut (dyn Callback + Send),
+    ) -> Result<Evaluation, Error> {
+        self.send(&ParentFrame::Eval {
+            source: source.to_owned(),
+        })
+        .await?;
+        let mut host_failure = None;
+        loop {
+            match self.receive().await? {
+                WorkerFrame::Input { prompt } => {
+                    let result = match decode_request(&prompt) {
+                        Ok(request) => callback.request(request).await,
+                        Err(error) => Err(error),
+                    };
+                    let answer = match result {
+                        Ok(value) => format!("OK:{value}"),
+                        Err(error) => {
+                            let message = error.to_string();
+                            let safe_message = message.replace(['\n', '\r'], " ");
+                            host_failure.get_or_insert(error);
+                            format!("ERR:{safe_message}")
+                        }
+                    };
+                    self.send(&ParentFrame::Reply { answer }).await?;
+                }
+                WorkerFrame::Cell {
+                    value,
+                    output,
+                    variables,
+                    error,
+                } => {
+                    self.variables = variables;
+                    if let Some(error) = host_failure {
+                        return Err(error);
+                    }
+                    if let Some(error) = error {
+                        return Err(Error::Evaluation(error));
+                    }
+                    return Ok(Evaluation { value, output });
+                }
+                WorkerFrame::Fault { error } => return Err(Error::Worker(error)),
+                WorkerFrame::Ready => {
+                    return Err(Error::Worker("Unexpected Evcxr cell frame".into()));
+                }
+            }
+        }
+    }
+
+    async fn send(&mut self, frame: &ParentFrame) -> Result<(), Error> {
+        let mut bytes = serde_json::to_vec(frame).map_err(worker_error)?;
+        if bytes.len() >= MAX_FRAME {
+            return Err(Error::Worker(
+                "Jaz request exceeds the protocol limit".into(),
+            ));
+        }
+        bytes.push(b'\n');
+        self.input.write_all(&bytes).await.map_err(worker_error)
+    }
+
+    async fn receive(&mut self) -> Result<WorkerFrame, Error> {
+        let mut bytes = Vec::new();
+        (&mut self.output)
+            .take(MAX_FRAME as u64)
+            .read_until(b'\n', &mut bytes)
+            .await
+            .map_err(worker_error)?;
+        if bytes.last() != Some(&b'\n') {
+            return Err(Error::Worker(
+                "Isolated Evcxr worker exited or emitted an invalid frame".into(),
+            ));
+        }
+        serde_json::from_slice(&bytes).map_err(worker_error)
     }
 }
 
-pub(crate) fn evaluate(
-    runner: &Rc<Runner>,
-    namespace: &mut Namespace,
-    source: &str,
-    depth: usize,
-) -> Result<(Evaluation, bool), Error> {
-    let output = Rc::new(RefCell::new(Output::default()));
-    let finished = Rc::new(RefCell::new(None));
-    let engine = make_engine(runner, &output, &finished, depth);
-    if namespace.values.len() > MAX_VARIABLES {
-        return Err(Error::Limit("variable count"));
+impl Drop for Repl {
+    fn drop(&mut self) {
+        let _ = self.group.kill();
+        let _ = self.child.start_kill();
     }
-    let mut scope = restore_scope(namespace)?;
-
-    let current = engine
-        .compile(source)
-        .map_err(|error| Error::Evaluation(error.to_string()))?;
-    let defines_functions = current.iter_functions().next().is_some();
-    if defines_functions
-        && (namespace.functions.len() >= MAX_FUNCTION_CELLS
-            || namespace.functions.iter().map(String::len).sum::<usize>() + source.len()
-                > MAX_FUNCTION_SOURCE_BYTES)
-    {
-        return Err(Error::Limit("saved function source"));
-    }
-    let mut program = rhai::AST::empty();
-    for cell in &namespace.functions {
-        let ast = engine
-            .compile(cell)
-            .map_err(|error| Error::Evaluation(error.to_string()))?;
-        program.combine(ast.clone_functions_only());
-    }
-    program.combine(current);
-
-    let result = engine.eval_ast_with_scope::<Dynamic>(&mut scope, &program);
-    runner.check()?;
-    let (value, is_finished) = match finished.borrow_mut().take() {
-        Some(value) => (value, true),
-        None => (
-            result
-                .map_err(|error| Error::Evaluation(truncate(error.to_string(), MAX_VALUE_BYTES)))?,
-            false,
-        ),
-    };
-
-    let value = json_value(&value)?;
-    let (values, constants) = snapshot(&scope)?;
-    namespace.values = values;
-    namespace.constants = constants;
-    if defines_functions {
-        namespace.functions.push(source.to_owned());
-    }
-    let output = std::mem::take(&mut output.borrow_mut().lines);
-    Ok((Evaluation { value, output }, is_finished))
 }
 
-fn make_engine(
-    runner: &Rc<Runner>,
-    output: &Rc<RefCell<Output>>,
-    finished: &Rc<RefCell<Option<Dynamic>>>,
-    depth: usize,
-) -> Engine {
-    let mut engine = Engine::new();
-    engine
-        .set_optimization_level(OptimizationLevel::None)
-        .set_max_operations(runner.operations_per_cell())
-        .set_max_call_levels(32)
-        .set_max_expr_depths(64, 32)
-        .set_max_string_size(MAX_VALUE_BYTES)
-        .set_max_array_size(1024)
-        .set_max_map_size(1024)
-        .set_max_variables(MAX_VARIABLES)
-        .set_max_functions(32)
-        .set_module_resolver(rhai::module_resolvers::DummyModuleResolver::new())
-        .disable_symbol("eval")
-        .disable_symbol("import")
-        .disable_symbol("export");
-    engine.register_fn("timestamp", || -> ScriptResult<()> {
-        Err(script_error("timestamp() is not available in a Jaz cell"))
-    });
-    engine.register_fn("sleep", |_seconds: Dynamic| -> ScriptResult<()> {
-        Err(script_error("sleep() is not available in a Jaz cell"))
-    });
-
-    let progress = runner.clone();
-    engine.on_progress(move |_| progress.check().err().map(|_| Dynamic::UNIT));
-    let debug = output.clone();
-    engine.on_debug(move |line, _, _| debug.borrow_mut().push(line));
-    let print = output.clone();
-    engine.on_print(move |line| print.borrow_mut().push(line));
-
-    let finish = finished.clone();
-    engine.register_fn("finish", move |value: Dynamic| -> ScriptResult<()> {
-        *finish.borrow_mut() = Some(value);
-        Err(Box::new(EvalAltResult::ErrorTerminated(
-            Dynamic::UNIT,
-            Position::NONE,
-        )))
-    });
-    let tools = runner.clone();
-    engine.register_fn(
-        "tool",
-        move |name: ImmutableString, args: Dynamic| -> ScriptResult<Dynamic> {
-            let args = json_value(&args).map_err(script_error)?;
-            let result = tools.call_tool(name.as_str(), args).map_err(script_error)?;
-            dynamic(&result).map_err(script_error)
-        },
-    );
-    let delegate = runner.clone();
-    engine.register_fn(
-        "invoke",
-        move |task: ImmutableString| -> ScriptResult<Dynamic> {
-            let result = delegate
-                .child(task.as_str(), json!({}), depth + 1)
-                .map_err(script_error)?;
-            dynamic(&result).map_err(script_error)
-        },
-    );
-    let delegate = runner.clone();
-    engine.register_fn(
-        "invoke",
-        move |task: ImmutableString, inputs: Dynamic| -> ScriptResult<Dynamic> {
-            let inputs = json_value(&inputs).map_err(script_error)?;
-            let result = delegate
-                .child(task.as_str(), inputs, depth + 1)
-                .map_err(script_error)?;
-            dynamic(&result).map_err(script_error)
-        },
-    );
-    engine
-}
-
-fn restore_scope(namespace: &Namespace) -> Result<Scope<'static>, Error> {
-    let mut scope = Scope::new();
-    for (name, value) in &namespace.values {
-        let value = dynamic(value)?;
-        if namespace.constants.contains(name) {
-            scope.push_constant_dynamic(name.clone(), value);
-        } else {
-            scope.push_dynamic(name.clone(), value);
+async fn rust_sysroot() -> Result<PathBuf, Error> {
+    if let Some(path) = std::env::var_os("GROK_JAZ_RUST_SYSROOT") {
+        let path = PathBuf::from(path);
+        if !path.is_absolute() {
+            return Err(Error::Worker(
+                "GROK_JAZ_RUST_SYSROOT must be an absolute path".into(),
+            ));
         }
+        return validate_sysroot(path);
     }
-    Ok(scope)
-}
-
-fn snapshot(scope: &Scope) -> Result<(BTreeMap<String, Value>, BTreeSet<String>), Error> {
-    let mut values = BTreeMap::new();
-    let mut constants = BTreeSet::new();
-    let mut total_bytes = 0;
-    // `iter_raw` returns newest bindings first, which keeps the visible value of a shadowed name.
-    for (name, constant, value) in scope.iter_raw() {
-        if values.contains_key(name) {
-            continue;
-        }
-        let value = json_value(value)?;
-        total_bytes += name.len() + value.to_string().len();
-        if total_bytes > MAX_VALUE_BYTES {
-            return Err(Error::Limit("namespace size"));
-        }
-        if values.len() >= MAX_VARIABLES {
-            return Err(Error::Limit("variable count"));
-        }
-        values.insert(name.to_owned(), value);
-        if constant {
-            constants.insert(name.to_owned());
-        }
-    }
-    Ok((values, constants))
-}
-
-fn json_value(value: &Dynamic) -> Result<Value, Error> {
-    check_dynamic(value, 0, &mut { MAX_VALUE_BYTES })?;
-    let value = rhai::serde::from_dynamic(value).map_err(|error| {
-        Error::Evaluation(format!("Jaz values must be JSON-compatible: {error}"))
+    let mut command = Command::new("rustc");
+    command.args(["--print", "sysroot"]).kill_on_drop(true);
+    let result = command.output().await.map_err(|error| {
+        Error::Worker(format!("Jaz needs a Rust toolchain with rust-src: {error}"))
     })?;
-    check_value_size(&value)?;
-    Ok(value)
-}
-
-fn check_dynamic(value: &Dynamic, depth: usize, left: &mut usize) -> Result<(), Error> {
-    if depth > MAX_OBJECT_DEPTH {
-        return Err(Error::Limit("value nesting depth"));
+    if !result.status.success() {
+        return Err(Error::Worker(
+            "Rust did not report a sysroot for Jaz".into(),
+        ));
     }
-    let bytes = value
-        .read_lock::<ImmutableString>()
-        .map_or(1, |text| text.len().max(1));
-    *left = left.checked_sub(bytes).ok_or(Error::Limit("value size"))?;
-    if let Some(array) = value.read_lock::<rhai::Array>() {
-        for item in array.iter() {
-            check_dynamic(item, depth + 1, left)?;
-        }
-    } else if let Some(map) = value.read_lock::<rhai::Map>() {
-        for (key, item) in map.iter() {
-            *left = left
-                .checked_sub(key.len())
-                .ok_or(Error::Limit("value size"))?;
-            check_dynamic(item, depth + 1, left)?;
-        }
+    let path = String::from_utf8(result.stdout).map_err(worker_error)?;
+    let path = PathBuf::from(path.trim());
+    if !has_sources(&path)
+        && let Some(sibling) = installed_toolchain_with_sources(&path)
+    {
+        return validate_sysroot(sibling);
     }
-    Ok(())
+    validate_sysroot(path)
 }
 
-fn dynamic(value: &Value) -> Result<Dynamic, Error> {
-    rhai::serde::to_dynamic(value).map_err(|error| {
-        Error::Evaluation(format!(
-            "Jaz could not expose a JSON value to Rhai: {error}"
-        ))
-    })
+fn validate_sysroot(path: PathBuf) -> Result<PathBuf, Error> {
+    if !path.is_absolute() || !has_sources(&path) {
+        return Err(Error::Worker(format!(
+            "Rust sources are missing at {}. Run `rustup component add rust-src` or select a toolchain with GROK_JAZ_RUST_SYSROOT.",
+            path.display()
+        )));
+    }
+    dunce::canonicalize(path).map_err(worker_error)
 }
 
-fn script_error(error: impl ToString) -> Box<EvalAltResult> {
-    Box::new(EvalAltResult::ErrorRuntime(
-        error.to_string().into(),
-        Position::NONE,
-    ))
+fn has_sources(path: &Path) -> bool {
+    path.join("lib/rustlib/src/rust/library/core/src/lib.rs")
+        .is_file()
+}
+
+fn installed_toolchain_with_sources(current: &Path) -> Option<PathBuf> {
+    // Rustup can pin the repository to a compiler without rust-src even when
+    // a compatible host toolchain already has the source component installed.
+    let root = current.parent()?;
+    if root.file_name()?.to_str()? != "toolchains" {
+        return None;
+    }
+    let arch = format!("-{}-", std::env::consts::ARCH);
+    let (_, platform) = current.file_name()?.to_str()?.split_once(&arch)?;
+    let host = format!("{arch}{platform}");
+    std::fs::read_dir(root)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.ends_with(&host))
+        })
+        .map(|entry| entry.path())
+        .filter(|path| has_sources(path))
+        .max()
+}
+
+fn worker_error(error: impl std::fmt::Display) -> Error {
+    Error::Worker(error.to_string())
+}
+
+fn decode_request(prompt: &str) -> Result<HostRequest, Error> {
+    let Some(prompt) = prompt.strip_prefix("GROK_JAZ|") else {
+        return Err(Error::Evaluation("Invalid Jaz host request".into()));
+    };
+    let mut fields = prompt.split('|');
+    let (Some(kind), Some(key), Some(data), None) =
+        (fields.next(), fields.next(), fields.next(), fields.next())
+    else {
+        return Err(Error::Evaluation("Invalid Jaz host request".into()));
+    };
+    let key = unhex(key)?;
+    let data = unhex(data)?;
+    let json = || {
+        serde_json::from_str::<Value>(&data)
+            .map_err(|error| Error::Evaluation(format!("Invalid Jaz JSON: {error}")))
+    };
+    match kind {
+        "finish" => Ok(HostRequest::Finish(display_value(Some(&data)))),
+        "finish_json" => Ok(HostRequest::Finish(json()?)),
+        "tool" => Ok(HostRequest::Tool {
+            name: key,
+            arguments: json()?,
+        }),
+        "invoke" => Ok(HostRequest::Invoke {
+            task: key,
+            inputs: json()?,
+        }),
+        _ => Err(Error::Evaluation("Unrecognized Jaz host request".into())),
+    }
+}
+
+fn unhex(data: &str) -> Result<String, Error> {
+    const MAX_PAYLOAD_BYTES: usize = 32 * 1024;
+    let invalid = || Error::Evaluation("Invalid Jaz host request data".into());
+    if data.len() > MAX_PAYLOAD_BYTES * 2 || !data.len().is_multiple_of(2) {
+        return Err(invalid());
+    }
+    let bytes = data
+        .as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            let [high, low] = pair else {
+                return Err(invalid());
+            };
+            let digit = |byte: u8| char::from(byte).to_digit(16).ok_or_else(invalid);
+            Ok((digit(*high)? * 16 + digit(*low)?) as u8)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    String::from_utf8(bytes).map_err(|_| invalid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_worker_capability_requests_and_typed_results() {
+        let HostRequest::Finish(finished) = decode_request("GROK_JAZ|finish_json||3432").unwrap()
+        else {
+            panic!("expected result");
+        };
+        assert_eq!(finished, serde_json::json!(42));
+        let HostRequest::Tool { name, arguments } =
+            decode_request("GROK_JAZ|tool|72656164|7b7d").unwrap()
+        else {
+            panic!("expected tool");
+        };
+        assert_eq!(name, "read");
+        assert_eq!(arguments, serde_json::json!({}));
+        assert!(decode_request("GROK_JAZ|tool|0|7b7d").is_err());
+        assert!(decode_request("GROK_JAZ|exec||").is_err());
+    }
 }

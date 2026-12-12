@@ -255,7 +255,7 @@ pub(super) const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
     BuiltinCommand {
         name: "jaz",
         description: "Open the Jaz coding console or run a Jaz task",
-        argument_hint: Some("[task | code <Rhai> | vars | clear | exit]"),
+        argument_hint: Some("[task | code <Rust> | vars | clear | exit]"),
         aliases: &[],
         model_authored_eligibility: ModelAuthoredEligibility::Denied,
         gate: BuiltinGate::Jaz,

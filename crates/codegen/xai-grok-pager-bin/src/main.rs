@@ -2036,6 +2036,9 @@ fn dispatch_doctor_if_requested(args: &PagerArgs) -> bool {
     true
 }
 fn main() -> std::process::ExitCode {
+    if let Some(code) = xai_grok_jaz::repl_worker_entry() {
+        return code;
+    }
     if let Some(code) = xai_grok_gui::maybe_run_grok() {
         return code;
     }

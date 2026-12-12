@@ -3,7 +3,7 @@ use xai_grok_pager_pty_harness::{
     InferenceEndpoint, InferenceExpectation, InferenceRequestMatcher, inference_requests,
 };
 
-const TIMEOUT: Duration = Duration::from_secs(30);
+const TIMEOUT: Duration = Duration::from_secs(90);
 const STARTUP: &str = "JAZ_TEST_SESSION_READY";
 const PROMPT: &str = "JAZ_TEST_COMPUTE_FROM_SCOPE";
 const OBSERVATION: &str = "JAZ_OBSERVATION_41";
@@ -32,7 +32,7 @@ async fn jaz_mode_with_default_leader_in_tui() {
             .any(|entry| {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                (name.starts_with("leader-desktop-jaz1") || name.starts_with("leader-jaz1"))
+                (name.starts_with("leader-desktop-jaz2") || name.starts_with("leader-jaz2"))
                     && name.ends_with(endpoint_evidence)
             }),
         "TUI did not use the Jaz-enabled leader's default endpoint"
@@ -76,7 +76,7 @@ async fn jaz_mode_cancels_and_recovers_in_tui() {
         &content,
         "new Jaz task after cancellation",
         "JAZ_TEST_RECOVERY_STEP",
-        r#"finish("JAZ_RECOVERY_" + "RESULT");"#,
+        r#"finish(concat!("JAZ_RECOVERY_", "RESULT"));"#,
         false,
     );
     submit(&mut harness, "/jaz JAZ_TEST_RECOVERY_STEP");
@@ -103,16 +103,23 @@ async fn jaz_mode_uses_native_tool_permissions_and_keeps_chat_history_valid() {
     let mut harness = spawn_tui(&content, "--no-leader");
     start_session(&content, &mut harness);
 
+    let direct_read = format!(
+        r#"/jaz code println!("JAZ_DIRECT_FS_{{}}", if std::fs::read_to_string({:?}).is_err() {{ "DENIED" }} else {{ "ALLOWED" }});"#,
+        fixture.to_str().expect("UTF-8 test fixture path"),
+    );
+    submit(&mut harness, &direct_read);
+    wait(&mut harness, "JAZ_DIRECT_FS_DENIED");
+
     submit(
         &mut harness,
-        r#"/jaz code let tool_result = tool("read_file", #{target_file: "jaz_fixture.txt"}); tool_result.text;"#,
+        r##"/jaz code let tool_result: String = tool("read_file", r#"{"target_file":"jaz_fixture.txt"}"#); println!("{tool_result}");"##,
     );
     wait(&mut harness, "JAZ_NATIVE_TOOL_FILE_CONTENT");
     assert!(harness.full_text().contains("Jaz code result"));
 
     submit(
         &mut harness,
-        r#"/jaz code tool("search_replace", #{file_path: "jaz_fixture.txt", old_string: "old edit line", new_string: "unauthorized edit"});"#,
+        r##"/jaz code tool("search_replace", r#"{"file_path":"jaz_fixture.txt","old_string":"old edit line","new_string":"unauthorized edit"}"#);"##,
     );
     harness
         .wait_for_text(REJECT, TIMEOUT)
@@ -166,13 +173,17 @@ async fn jaz_mode_uses_native_tool_permissions_and_keeps_chat_history_valid() {
 
 fn spawn_tui(content: &ContentController, leader_flag: &str) -> PtyHarness {
     let binary = pager_binary().expect("resolve pager binary");
+    let rust_sysroot = std::env::var_os("JAZ_TEST_RUST_SYSROOT");
+    let env = rust_sysroot
+        .as_deref()
+        .map(|sysroot| EnvOp::set_os("GROK_JAZ_RUST_SYSROOT".as_ref(), sysroot));
     PtyHarness::spawn_with_content_env_ops_in_dir(
         &binary,
         DEFAULT_ROWS,
         DEFAULT_COLS,
         content,
         &[leader_flag, "--trust"],
-        &[],
+        env.as_slice(),
         Some(content.home()),
     )
     .expect("spawn pager")
@@ -200,7 +211,7 @@ fn verify_jaz_session(content: &ContentController, harness: &mut PtyHarness) {
 
     submit(
         harness,
-        r#"/jaz code let seed = 41; print("JAZ_USER_REPL_" + "READY");"#,
+        r#"/jaz code let seed = 41; println!("JAZ_USER_REPL_{}", "READY");"#,
     );
     wait(harness, "JAZ_USER_REPL_READY");
 
@@ -208,16 +219,16 @@ fn verify_jaz_session(content: &ContentController, harness: &mut PtyHarness) {
         content,
         "inspect the user's variable",
         PROMPT,
-        r#"print("JAZ_OBSERVATION_" + seed.to_string());"#,
+        r#"println!("JAZ_OBSERVATION_{}", seed);"#,
         false,
     );
     // Narrow the second response to the actual evaluated output. The preceding
     // model message uses an expression, so its source cannot match this marker.
     let second = expect_jaz_step(
         content,
-        "use the Rhai observation",
+        "use the Rust observation",
         OBSERVATION,
-        "let result = seed + 1; finish(#{ calculated: result });",
+        r##"let result: i32 = seed + 1; finish_json(&format!(r#"{{"calculated":{result}}}"#));"##,
         false,
     );
     submit(harness, PROMPT);
@@ -229,7 +240,7 @@ fn verify_jaz_session(content: &ContentController, harness: &mut PtyHarness) {
     submit(harness, "/jaz vars");
     wait(harness, "Jaz variables");
     assert!(
-        harness.full_text().contains(r#""result": 42"#),
+        harness.full_text().contains(r#""result": "i32""#),
         "Jaz did not keep the model's variable in the shared REPL\n{}",
         harness.full_text()
     );

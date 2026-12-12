@@ -85,8 +85,14 @@ The binary artifact is named `xai-grok-pager`; official installs ship it as
 ## Jaz coding console
 
 Enter `/jaz` in a Grok Build session to open Jaz. Prompts ask the current Grok model
-to write and run Rhai code. The model sees each cell's output before writing the
-next cell, and you can use the same variables from `/jaz code`.
+to write and run Rust in an isolated Evcxr REPL. The model sees each cell's output
+before writing the next cell, and you can use the same variables from `/jaz code`.
+
+Jaz needs a Rust toolchain with the `rust-src` component. Install the component
+with `rustup component add rust-src`, or set `GROK_JAZ_RUST_SYSROOT` to an absolute
+path for an installed toolchain that includes the Rust sources. Jaz runs under
+Seatbelt on macOS and requires Bubblewrap (`bwrap`) on Linux. See the
+[Evcxr REPL setup](https://github.com/evcxr/evcxr/blob/main/evcxr_repl/README.md).
 
 ```text
 /jaz
@@ -96,10 +102,12 @@ Calculate the sum of items and save it as total.
 /jaz exit
 ```
 
-Use `/jaz <task>` to run a task from regular chat and `/jaz clear` to reset the
-Jaz variables and history. Jaz state lives in the running Grok session. File
-and terminal requests use the session's tool permissions. Press `Ctrl+C` to
-cancel the current turn.
+Use `/jaz <task>` to run a task from regular chat, `/jaz vars` to see variable
+names and Rust types, and `/jaz clear` to reset the variables and history. Jaz
+state lives in the running Grok session. Evaluate a variable with `/jaz code`
+to inspect its value. File and terminal requests use the
+session's tool permissions. Press `Ctrl+C` to cancel the current turn. Cancelling
+during a Rust cell restarts its REPL on the next evaluation.
 
 The console follows the model and REPL design of
 [Jaz 0.2.1](https://github.com/jaz-lang/jaz/tree/c603f5cc912458338f003c29929d5fdb5def1b04).
@@ -121,7 +129,7 @@ MCP servers, skills, plugins, hooks, headless mode, sandboxing, and more.
 | `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` binary |
 | `crates/codegen/xai-grok-pager` | The TUI: scrollback, prompt, modals, rendering |
 | `crates/codegen/xai-grok-shell` | Agent runtime + leader/stdio/headless entry points |
-| `crates/codegen/xai-grok-jaz` | Jaz model loop, Rhai runtime, and budgets |
+| `crates/codegen/xai-grok-jaz` | Jaz model loop, Evcxr worker, and budgets |
 | `crates/codegen/xai-grok-tools` | Tool implementations (terminal, file edit, search, ...) |
 | `crates/codegen/xai-grok-workspace` | Host filesystem, VCS, execution, checkpoints |
 | `crates/codegen/...` | The rest of the CLI crate closure (config, MCP, markdown, sandbox, ...) |

@@ -1,10 +1,13 @@
-//! Jaz's model→code→observation loop with a Rhai REPL and explicit host capabilities.
+//! Jaz's model, code, and observation loop with an Evcxr Rust REPL.
 
 mod eval;
+mod isolation;
 mod runtime;
+mod worker;
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::rc::Rc;
+pub use worker::entry as repl_worker_entry;
+
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -58,6 +61,9 @@ pub enum Event {
     InvokeFinished {
         depth: usize,
     },
+    ReplRestarted {
+        depth: usize,
+    },
 }
 
 /// A session's model, authorized tool adapter, and optional event observer.
@@ -85,7 +91,6 @@ pub struct Limits {
     /// Maximum nested depth, counting the root invocation as depth zero.
     pub depth: usize,
     pub tool_calls: usize,
-    pub operations_per_cell: u64,
     pub timeout: Duration,
 }
 
@@ -96,7 +101,6 @@ impl Default for Limits {
             iterations: 12,
             depth: 3,
             tool_calls: 24,
-            operations_per_cell: 500_000,
             timeout: Duration::from_secs(180),
         }
     }
@@ -167,24 +171,28 @@ pub enum Error {
     Worker(String),
 }
 
-#[derive(Clone, Default)]
-struct Namespace {
-    values: BTreeMap<String, Value>,
-    constants: BTreeSet<String>,
-    functions: Vec<String>,
-}
-
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct State {
-    namespace: Namespace,
-    history: Vec<Message>,
+    repl: Option<Box<dyn runtime::Evaluator>>,
+    history: VecDeque<Message>,
+    restart_pending: bool,
 }
 
 /// Reusable conversation and namespace for one Grok Jaz session.
-#[derive(Default)]
 pub struct Session {
     state: State,
     limits: Limits,
+    start_repl: runtime::ReplFactory,
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Self {
+            state: State::default(),
+            limits: Limits::default(),
+            start_repl: runtime::start_repl,
+        }
+    }
 }
 
 impl Session {
@@ -196,7 +204,7 @@ impl Session {
     }
 
     pub fn variables(&self) -> &BTreeMap<String, Value> {
-        &self.state.namespace.values
+        self.state.variables()
     }
 
     pub fn clear_history(&mut self) {
@@ -226,11 +234,9 @@ impl Session {
         if task.len() > runtime::MAX_CELL_BYTES {
             return Err(Error::Limit("prompt size"));
         }
-        let task = task.to_owned();
-        self.run(host, cancel, move |runner, state| {
-            runner.prompt(state, &task, expected, 0)
-        })
-        .await
+        runtime::Runner::new(host, cancel, self.limits, self.start_repl)
+            .prompt(&mut self.state, task, expected, 0)
+            .await
     }
 
     pub async fn eval(
@@ -242,33 +248,9 @@ impl Session {
         if source.len() > runtime::MAX_CELL_BYTES {
             return Err(Error::Limit("code cell size"));
         }
-        let source = source.to_owned();
-        self.run(host, cancel, move |runner, state| {
-            runner.eval_user(state, &source)
-        })
-        .await
-    }
-
-    async fn run<T: Send + 'static>(
-        &mut self,
-        host: Arc<dyn Host>,
-        cancel: CancellationToken,
-        operation: impl FnOnce(&Rc<runtime::Runner>, &mut State) -> Result<T, Error> + Send + 'static,
-    ) -> Result<T, Error> {
-        let limits = self.limits;
-        let mut state = self.state.clone();
-        let cancel = cancel.child_token();
-        let _cancel_on_drop = cancel.clone().drop_guard();
-        let handle = tokio::runtime::Handle::current();
-        let (state, result) = tokio::task::spawn_blocking(move || {
-            let runner = Rc::new(runtime::Runner::new(host, handle, cancel, limits));
-            let result = operation(&runner, &mut state);
-            (state, result)
-        })
-        .await
-        .map_err(|error| Error::Worker(error.to_string()))?;
-        self.state = state;
-        result
+        runtime::Runner::new(host, cancel, self.limits, self.start_repl)
+            .eval_user(&mut self.state, source)
+            .await
     }
 }
 

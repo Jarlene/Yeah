@@ -10,7 +10,8 @@ use crate::util::grok_home::grok_home;
 
 const LEADER_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const DESKTOP_SOCKET_SUFFIX: &str = "-desktop";
-const JAZ_SOCKET_SUFFIX: &str = "-jaz1";
+const LEGACY_JAZ_SOCKET_SUFFIX: &str = "-jaz1";
+const JAZ_SOCKET_SUFFIX: &str = "-jaz2";
 
 /// Compute a short hash suffix from a WS URL for differentiating leader instances.
 /// Returns empty string for the default/production URL.
@@ -107,7 +108,10 @@ pub fn ws_url_suffix_from_paths(lock_path: &Path, socket_path: &Path) -> Option<
     let relay = lock_suffix
         .strip_prefix(DESKTOP_SOCKET_SUFFIX)
         .unwrap_or(lock_suffix);
-    let relay = relay.strip_prefix(JAZ_SOCKET_SUFFIX).unwrap_or(relay);
+    let relay = relay
+        .strip_prefix(JAZ_SOCKET_SUFFIX)
+        .or_else(|| relay.strip_prefix(LEGACY_JAZ_SOCKET_SUFFIX))
+        .unwrap_or(relay);
     let is_relay_hash = relay.strip_prefix('-').is_some_and(|hash| {
         hash.len() == 8
             && hash
@@ -330,8 +334,8 @@ mod tests {
     fn no_override_falls_back_to_ws_url_derivation() {
         let root = Path::new("/home/u/.grok");
         let socket = resolve_socket_path(None, root, "", false);
-        assert_eq!(socket, root.join("leader-jaz1.sock"));
-        assert_eq!(lock_path_for_socket(&socket), root.join("leader-jaz1.lock"));
+        assert_eq!(socket, root.join("leader-jaz2.sock"));
+        assert_eq!(lock_path_for_socket(&socket), root.join("leader-jaz2.lock"));
     }
 
     #[test]
@@ -340,27 +344,41 @@ mod tests {
         let relay = "wss://custom.example/ws";
         assert_eq!(
             resolve_socket_path(None, root, "", true),
-            root.join("leader-desktop-jaz1.sock")
+            root.join("leader-desktop-jaz2.sock")
         );
         let socket = resolve_socket_path(None, root, relay, true);
         let relay_suffix = compute_ws_url_suffix(relay);
-        let suffix = format!("-desktop-jaz1{relay_suffix}");
+        let suffix = format!("-desktop-jaz2{relay_suffix}");
         assert_eq!(socket, root.join(format!("leader{suffix}.sock")));
         assert_ne!(
             socket,
             root.join(format!("leader-desktop{relay_suffix}.sock"))
         );
         assert_ne!(socket, root.join(format!("leader{relay_suffix}.sock")));
+        assert_ne!(
+            socket,
+            root.join(format!("leader-desktop-jaz1{relay_suffix}.sock"))
+        );
         assert_ne!(socket, resolve_socket_path(None, root, relay, false));
-        assert_eq!(
-            ws_url_suffix_from_paths(&lock_path_for_socket(&socket), &socket),
-            Some(relay_suffix)
-        );
-        let production = root.join("leader-desktop-jaz1.sock");
-        assert_eq!(
-            ws_url_suffix_from_paths(&lock_path_for_socket(&production), &production),
-            Some(String::new())
-        );
+        for marker in [
+            "",
+            "-desktop",
+            "-jaz1",
+            "-desktop-jaz1",
+            "-jaz2",
+            "-desktop-jaz2",
+        ] {
+            let production = root.join(format!("leader{marker}.sock"));
+            assert_eq!(
+                ws_url_suffix_from_paths(&lock_path_for_socket(&production), &production),
+                Some(String::new())
+            );
+            let relay_socket = root.join(format!("leader{marker}{relay_suffix}.sock"));
+            assert_eq!(
+                ws_url_suffix_from_paths(&lock_path_for_socket(&relay_socket), &relay_socket),
+                Some(relay_suffix.clone())
+            );
+        }
         let override_socket = root.join("leader-jaz1-for-testing.sock");
         assert_eq!(
             ws_url_suffix_from_paths(&lock_path_for_socket(&override_socket), &override_socket),

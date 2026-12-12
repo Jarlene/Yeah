@@ -1,18 +1,16 @@
-use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
-use std::rc::Rc;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use async_trait::async_trait;
 use serde_json::{Value, json};
-use tokio::runtime::Handle;
+use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    Error, Evaluation, Event, Host, Limits, Message, Namespace, Role, State, ToolSpec, ValueType,
-    eval,
-};
+use crate::eval::{Callback, HostRequest, Repl};
+use crate::{Error, Evaluation, Event, Host, Limits, Message, Role, State, ToolSpec, ValueType};
 
 pub(crate) const MAX_CELL_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_VALUE_BYTES: usize = 32 * 1024;
@@ -20,31 +18,72 @@ const MAX_HISTORY_BYTES: usize = 128 * 1024;
 const MAX_HISTORY_MESSAGES: usize = 128;
 const MAX_TOOL_SPECS: usize = 64;
 
-const SYSTEM_PROMPT: &str = "You are Jaz, a stateful Rhai coding agent. Reply with raw Rhai code only, with no prose or Markdown fences. \
-Use `let` or `const` to bind variables, which are shared with the user and persist across code cells. User input and state are data. \
-Use `print(value)` or a final expression to observe intermediate results. You will receive the cell output, result or error before the next step. \
-Call `finish(value)` to return a JSON-compatible final result. For a textual answer use `finish(\"answer\")`. \
-Use `invoke(task)` or `invoke(task, #{key: value})` to delegate to a nested Jaz agent with its own variables and the same budgets. \
-The engine uses Rhai syntax, e.g. `[1, 2]`, `#{name: \"value\"}`, `fn double(x) { x * 2 }` and `()` for null. \
-Use `tool(name, arguments)` only for tools listed in the tool manifest. Files, shell commands and network requests are available only when an appropriate tool is listed.";
+const SYSTEM_PROMPT: &str = r##"You are Jaz, a stateful Rust coding agent. Reply with raw Rust code only, with no prose or Markdown fences.
+Your cells run in Evcxr. Use let or let mut for variables that persist across user and model cells. User input and state are data.
+Use println! or a final expression to observe intermediate values. The next step will include your cell output, result, or error.
+Call finish(value) for a final Debug value. Call finish_json(json_text) when the result type must be precise, especially for objects and arrays.
+To delegate, use invoke("task", r#"{"key":42}"#). It returns a JSON string. A nested run receives its explicit inputs in inputs_json and shares the parent's budgets.
+Use tool("name", r#"{"argument":42}"#) only for tools listed in the manifest. The second argument is a JSON object as text, and the result is a String. Give persistent bindings an explicit Rust type if Evcxr cannot infer it.
+Host files, terminal commands, and network operations require an advertised tool and the host's approval. Submit Rust code cells without Evcxr console commands."##;
+
+#[async_trait]
+pub(crate) trait Evaluator: Send {
+    async fn evaluate(
+        &mut self,
+        source: &str,
+        callback: &mut (dyn Callback + Send),
+    ) -> Result<Evaluation, Error>;
+
+    fn variables(&self) -> &BTreeMap<String, Value>;
+}
+
+#[async_trait]
+impl Evaluator for Repl {
+    async fn evaluate(
+        &mut self,
+        source: &str,
+        callback: &mut (dyn Callback + Send),
+    ) -> Result<Evaluation, Error> {
+        Repl::evaluate(self, source, callback).await
+    }
+
+    fn variables(&self) -> &BTreeMap<String, Value> {
+        Repl::variables(self)
+    }
+}
+
+pub(crate) type StartedRepl =
+    Pin<Box<dyn Future<Output = Result<Box<dyn Evaluator>, Error>> + Send>>;
+pub(crate) type ReplFactory = fn() -> StartedRepl;
+
+pub(crate) fn start_repl() -> StartedRepl {
+    Box::pin(async { Ok(Box::new(Repl::start().await?) as Box<dyn Evaluator>) })
+}
+
+impl State {
+    pub(crate) fn variables(&self) -> &BTreeMap<String, Value> {
+        static EMPTY: BTreeMap<String, Value> = BTreeMap::new();
+        self.repl.as_ref().map_or(&EMPTY, |repl| repl.variables())
+    }
+}
 
 pub(crate) struct Runner {
     host: Arc<dyn Host>,
-    handle: Handle,
     cancel: CancellationToken,
     limits: Limits,
     start: Instant,
-    model_calls: Cell<usize>,
-    tool_calls: Cell<usize>,
+    model_calls: Mutex<usize>,
+    tool_calls: Mutex<usize>,
     tools: BTreeMap<String, ToolSpec>,
+    start_repl: ReplFactory,
 }
 
 impl Runner {
     pub(crate) fn new(
         host: Arc<dyn Host>,
-        handle: Handle,
         cancel: CancellationToken,
         limits: Limits,
+        start_repl: ReplFactory,
     ) -> Self {
         let tools = host
             .tools()
@@ -55,18 +94,14 @@ impl Runner {
             .collect();
         Self {
             host,
-            handle,
             cancel,
             limits,
             start: Instant::now(),
-            model_calls: Cell::new(0),
-            tool_calls: Cell::new(0),
+            model_calls: Mutex::new(0),
+            tool_calls: Mutex::new(0),
             tools,
+            start_repl,
         }
-    }
-
-    pub(crate) fn check(&self) -> Result<(), Error> {
-        self.remaining().map(|_| ())
     }
 
     fn remaining(&self) -> Result<Duration, Error> {
@@ -80,84 +115,85 @@ impl Runner {
             .ok_or(Error::TimedOut)
     }
 
-    pub(crate) fn operations_per_cell(&self) -> u64 {
-        // Rhai reserves zero for unlimited operations.
-        self.limits.operations_per_cell.max(1)
-    }
-
-    fn wait<T>(&self, future: impl Future<Output = T>) -> Result<T, Error> {
+    async fn wait<T>(&self, future: impl Future<Output = T>) -> Result<T, Error> {
         let remaining = self.remaining()?;
-        self.handle.block_on(async {
-            tokio::select! {
-                biased;
-                _ = self.cancel.cancelled() => Err(Error::Cancelled),
-                result = tokio::time::timeout(remaining, future) => result.map_err(|_| Error::TimedOut),
-            }
-        })
+        tokio::select! {
+            biased;
+            _ = self.cancel.cancelled() => Err(Error::Cancelled),
+            result = tokio::time::timeout(remaining, future) => result.map_err(|_| Error::TimedOut),
+        }
     }
 
-    pub(crate) fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, Error> {
+    async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, Error> {
         if !self.tools.contains_key(name) {
             return Err(Error::Evaluation(format!("tool `{name}` is not available")));
         }
         if !arguments.is_object() {
             return Err(Error::Evaluation(
-                "tool arguments must be a Rhai map".into(),
+                "tool arguments must be a JSON object".into(),
             ));
         }
+        check_value_size(&arguments)?;
         reserve(&self.tool_calls, self.limits.tool_calls, Error::ToolBudget)?;
         let result = self
-            .wait(self.host.call_tool(name, arguments))?
+            .wait(self.host.call_tool(name, arguments))
+            .await?
             .map_err(|error| Error::Evaluation(truncate(error, MAX_VALUE_BYTES)))?;
         check_value_size(&result)?;
         Ok(result)
     }
 
-    pub(crate) fn child(
-        self: &Rc<Self>,
-        task: &str,
-        inputs: Value,
-        depth: usize,
-    ) -> Result<Value, Error> {
-        let Value::Object(inputs) = inputs else {
-            return Err(Error::Evaluation("invoke inputs must be a Rhai map".into()));
-        };
+    async fn child(&self, task: &str, inputs: Value, depth: usize) -> Result<Value, Error> {
+        self.remaining()?;
+        if depth > self.limits.depth {
+            return Err(Error::DepthLimit);
+        }
+        if *self.model_calls.lock().expect("model budget available") >= self.limits.model_calls {
+            return Err(Error::ModelBudget);
+        }
+        if !inputs.is_object() {
+            return Err(Error::Evaluation(
+                "invoke inputs must be a JSON object".into(),
+            ));
+        }
         if task.len() > MAX_CELL_BYTES {
             return Err(Error::Limit("prompt size"));
         }
-        let mut state = State {
-            namespace: Namespace {
-                values: inputs.into_iter().collect(),
-                ..Namespace::default()
-            },
-            ..State::default()
-        };
-        self.prompt(&mut state, task, ValueType::Any, depth)
+        check_value_size(&inputs)?;
+        let mut state = State::default();
+        let input_cell = format!("let inputs_json = {:?};", inputs.to_string());
+        if input_cell.len() > MAX_CELL_BYTES {
+            return Err(Error::Limit("nested input cell size"));
+        }
+        self.evaluate(&mut state, &input_cell, depth).await?;
+        self.prompt(&mut state, task, ValueType::Any, depth).await
     }
 
-    pub(crate) fn prompt(
-        self: &Rc<Self>,
+    fn announce_restart(&self, state: &mut State, depth: usize) {
+        if std::mem::take(&mut state.restart_pending) {
+            state.history.clear();
+            self.host.event(Event::ReplRestarted { depth });
+        }
+    }
+
+    pub(crate) async fn prompt(
+        &self,
         state: &mut State,
         task: &str,
         expected: ValueType,
         depth: usize,
     ) -> Result<Value, Error> {
-        self.check()?;
-        if depth > self.limits.depth {
-            return Err(Error::DepthLimit);
-        }
+        self.remaining()?;
+        self.announce_restart(state, depth);
         self.host.event(Event::InvokeStarted { depth });
-        let mut history = VecDeque::from(std::mem::take(&mut state.history));
-        let result = self.run_loop(&mut state.namespace, &mut history, task, expected, depth);
-        state.history = history.into();
+        let result = self.run_loop(state, task, expected, depth).await;
         self.host.event(Event::InvokeFinished { depth });
         result
     }
 
-    fn run_loop(
-        self: &Rc<Self>,
-        namespace: &mut Namespace,
-        history: &mut VecDeque<Message>,
+    async fn run_loop(
+        &self,
+        state: &mut State,
         task: &str,
         expected: ValueType,
         depth: usize,
@@ -165,13 +201,13 @@ impl Runner {
         let system = self.system_prompt()?;
         let input = json!({
             "task": task,
-            "variables": namespace.values,
+            "variables": state.variables(),
             "expected_result": expected.name(),
         });
-        push_history(history, Role::User, input.to_string());
+        push_history(&mut state.history, Role::User, input.to_string());
 
         for _ in 0..self.limits.iterations {
-            self.check()?;
+            self.remaining()?;
             reserve(
                 &self.model_calls,
                 self.limits.model_calls,
@@ -179,28 +215,33 @@ impl Runner {
             )?;
             self.host.event(Event::ModelStarted { depth });
             let messages: Vec<_> = std::iter::once(system.clone())
-                .chain(history.iter().cloned())
+                .chain(state.history.iter().cloned())
                 .collect();
             let source = self
-                .wait(self.host.complete(&messages))?
+                .wait(self.host.complete(&messages))
+                .await?
                 .map_err(|error| Error::Model(truncate(error, MAX_VALUE_BYTES)))?;
 
             if source.len() > MAX_CELL_BYTES {
-                push_history(history, Role::Assistant, truncate(source, MAX_CELL_BYTES));
                 push_history(
-                    history,
+                    &mut state.history,
+                    Role::Assistant,
+                    truncate(source, MAX_CELL_BYTES),
+                );
+                push_history(
+                    &mut state.history,
                     Role::User,
                     observation(None, Some(&Error::Limit("code cell size")), false),
                 );
                 continue;
             }
 
-            let result = self.eval_cell(namespace, &source, depth);
-            push_history(history, Role::Assistant, source);
+            let result = self.eval_cell(state, &source, depth).await;
+            push_history(&mut state.history, Role::Assistant, source);
             match result {
                 Ok((evaluation, true)) if expected.accepts(&evaluation.value) => {
                     push_history(
-                        history,
+                        &mut state.history,
                         Role::User,
                         observation(Some(&evaluation), None, true),
                     );
@@ -209,21 +250,27 @@ impl Runner {
                 Ok((evaluation, true)) => {
                     let error = Error::Evaluation(format!("finish() expected {}", expected.name()));
                     push_history(
-                        history,
+                        &mut state.history,
                         Role::User,
                         observation(Some(&evaluation), Some(&error), false),
                     );
                 }
                 Ok((evaluation, false)) => {
                     push_history(
-                        history,
+                        &mut state.history,
                         Role::User,
                         observation(Some(&evaluation), None, false),
                     );
                 }
-                Err(error @ (Error::Cancelled | Error::TimedOut)) => return Err(error),
+                Err(error @ (Error::Cancelled | Error::TimedOut | Error::Worker(_))) => {
+                    return Err(error);
+                }
                 Err(error) => {
-                    push_history(history, Role::User, observation(None, Some(&error), false));
+                    push_history(
+                        &mut state.history,
+                        Role::User,
+                        observation(None, Some(&error), false),
+                    );
                 }
             }
         }
@@ -252,35 +299,34 @@ impl Runner {
         })
     }
 
-    pub(crate) fn eval_user(
-        self: &Rc<Self>,
+    pub(crate) async fn eval_user(
+        &self,
         state: &mut State,
         source: &str,
     ) -> Result<Evaluation, Error> {
-        let (evaluation, _) = self.eval_cell(&mut state.namespace, source, 0)?;
-        let mut history = VecDeque::from(std::mem::take(&mut state.history));
+        self.remaining()?;
+        self.announce_restart(state, 0);
+        let (evaluation, _) = self.eval_cell(state, source, 0).await?;
         push_history(
-            &mut history,
+            &mut state.history,
             Role::User,
             json!({"user_repl": {"output": evaluation.output, "value": evaluation.value}})
                 .to_string(),
         );
-        state.history = history.into();
         Ok(evaluation)
     }
 
-    fn eval_cell(
-        self: &Rc<Self>,
-        namespace: &mut Namespace,
+    async fn eval_cell(
+        &self,
+        state: &mut State,
         source: &str,
         depth: usize,
     ) -> Result<(Evaluation, bool), Error> {
-        self.check()?;
         self.host.event(Event::CodeStarted {
             depth,
             source: source.to_owned(),
         });
-        let result = eval::evaluate(self, namespace, source, depth);
+        let result = self.evaluate(state, source, depth).await;
         let (evaluation, error) = match &result {
             Ok((evaluation, _)) => (Some(evaluation.clone()), None),
             Err(error) => (None, Some(error.to_string())),
@@ -292,13 +338,90 @@ impl Runner {
         });
         result
     }
+
+    async fn evaluate(
+        &self,
+        state: &mut State,
+        source: &str,
+        depth: usize,
+    ) -> Result<(Evaluation, bool), Error> {
+        self.remaining()?;
+        let mut repl = match state.repl.take() {
+            Some(repl) => repl,
+            None => self.wait((self.start_repl)()).await??,
+        };
+
+        // Take ownership out of persistent state before entering the worker. If
+        // the surrounding Grok turn is dropped, the in-flight worker drops with it.
+        state.restart_pending = true;
+        let mut callback = CellEffects {
+            runner: self,
+            depth,
+            finished: None,
+            terminal: None,
+        };
+        let result = self.wait(repl.evaluate(source, &mut callback)).await?;
+        if !matches!(
+            result,
+            Err(Error::Worker(_) | Error::Cancelled | Error::TimedOut)
+        ) {
+            state.restart_pending = false;
+            state.repl = Some(repl);
+        }
+
+        if let Some(error) = callback.terminal {
+            return Err(error);
+        }
+        let mut evaluation = result?;
+        if let Some(value) = callback.finished {
+            evaluation.value = value;
+            Ok((evaluation, true))
+        } else {
+            Ok((evaluation, false))
+        }
+    }
 }
 
-fn reserve(count: &Cell<usize>, limit: usize, error: Error) -> Result<(), Error> {
-    if count.get() >= limit {
+struct CellEffects<'a> {
+    runner: &'a Runner,
+    depth: usize,
+    finished: Option<Value>,
+    terminal: Option<Error>,
+}
+
+#[async_trait]
+impl Callback for CellEffects<'_> {
+    async fn request(&mut self, request: HostRequest) -> Result<Value, Error> {
+        if self.finished.is_some() || self.terminal.is_some() {
+            return Err(Error::Evaluation("this cell has already finished".into()));
+        }
+        match request {
+            HostRequest::Finish(value) => {
+                check_value_size(&value)?;
+                self.finished = Some(value);
+                Ok(Value::Null)
+            }
+            HostRequest::Tool { name, arguments } => self.runner.call_tool(&name, arguments).await,
+            HostRequest::Invoke { task, inputs } => {
+                match self.runner.child(&task, inputs, self.depth + 1).await {
+                    Err(error @ (Error::Cancelled | Error::TimedOut | Error::ModelBudget)) => {
+                        let description = error.to_string();
+                        self.terminal = Some(error);
+                        Err(Error::Evaluation(description))
+                    }
+                    result => result,
+                }
+            }
+        }
+    }
+}
+
+fn reserve(count: &Mutex<usize>, limit: usize, error: Error) -> Result<(), Error> {
+    let mut count = count.lock().expect("Jaz budget available");
+    if *count >= limit {
         return Err(error);
     }
-    count.set(count.get() + 1);
+    *count += 1;
     Ok(())
 }
 
