@@ -10,7 +10,10 @@ use std::cell::{Cell, RefCell};
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use xai_grok_jaz::{Evaluation, Event, Host, Message, Role, Session, ToolSpec, ValueType};
+use xai_grok_jaz::{
+    Evaluation, Event, Host, Message, ModelReply, Role, Session, ToolSpec, ValueType,
+};
+use xai_grok_sampling_types::{LengthPolicy, SamplingError, StopReason};
 use xai_grok_tools::types::tool::ToolKind;
 
 use super::*;
@@ -148,7 +151,7 @@ Send a task, or enter `name: type <- task` to capture a typed result. Types are 
 type HostReply<T> = oneshot::Sender<Result<T, String>>;
 
 enum Request {
-    Complete(Vec<Message>, HostReply<String>),
+    Complete(Vec<Message>, HostReply<ModelReply>),
     Tool(String, Value, HostReply<Value>),
     Event(Event),
 }
@@ -171,6 +174,13 @@ impl GrokJazHost {
 #[async_trait::async_trait]
 impl Host for GrokJazHost {
     async fn complete(&self, messages: &[Message]) -> Result<String, String> {
+        match self.complete_cell(messages).await? {
+            ModelReply::Code(source) => Ok(source),
+            ModelReply::Truncated(_) => Err(SamplingError::MaxTokensTruncation.to_string()),
+        }
+    }
+
+    async fn complete_cell(&self, messages: &[Message]) -> Result<ModelReply, String> {
         self.request(|reply| Request::Complete(messages.to_vec(), reply))
             .await
     }
@@ -581,7 +591,7 @@ impl SessionActor {
         &self,
         sampling: &mut Option<JazSampling>,
         messages: Vec<Message>,
-    ) -> Result<String, String> {
+    ) -> Result<ModelReply, String> {
         if sampling.is_none() {
             let client = self
                 .prepare_chat_completion(false)
@@ -609,7 +619,9 @@ impl SessionActor {
                 })
                 .collect(),
             model: sampling.model.clone(),
-            max_output_tokens: Some(4096),
+            // Use the active model's configured budget. Preserve any partial
+            // code as feedback for Jaz, never as executable Rust.
+            length_policy: LengthPolicy::CompletePartial,
             x_grok_conv_id: Some(sampling.conversation_id.clone()),
             x_grok_req_id: Some(format!("xai-jaz-{}", uuid::Uuid::new_v4())),
             x_grok_session_id: Some(self.session_id_string()),
@@ -627,8 +639,15 @@ impl SessionActor {
                     }
                 }
             })
-            .await
-            .map_err(|error| error.to_string())?;
+            .await;
+        let response = match response {
+            Ok(response) => response,
+            // A reasoning model can reach its limit before emitting visible code.
+            Err(SamplingError::MaxTokensTruncation) => {
+                return Ok(ModelReply::Truncated(String::new()));
+            }
+            Err(error) => return Err(error.to_string()),
+        };
         let source = response.assistant_text();
         // Some providers can return final text without streaming deltas.
         if preview.shown == 0 {
@@ -637,7 +656,16 @@ impl SessionActor {
                 self.send_host_turn_slash_command_output(&chunk).await;
             }
         }
-        Ok(source)
+        match response.stop_reason {
+            Some(StopReason::Length)
+                if response.raw_stop_reason.as_deref() == Some("model_context_window_exceeded") =>
+            {
+                Err("Jaz reached the model's context limit. Use /jaz clear to keep the Rust variables and start a fresh conversation.".into())
+            }
+            Some(StopReason::Length) => Ok(ModelReply::Truncated(source)),
+            Some(StopReason::ContentFilter) => Err("The provider filtered the model response.".into()),
+            _ => Ok(ModelReply::Code(source)),
+        }
     }
 
     async fn render_jaz_event(&self, event: Event, manual: bool) {
@@ -649,6 +677,9 @@ impl SessionActor {
             }
             Event::ModelStarted { depth: 0 } => "\n\n**Jaz is writing Rust**\n\n".to_owned(),
             Event::ModelStarted { .. } => "\n\n**Jaz child is writing Rust**\n\n".to_owned(),
+            Event::ModelOutputTruncated { .. } => {
+                "\n\n_Jaz hit the model output limit. Trying a smaller Rust cell._\n".to_owned()
+            }
             Event::CodeStarted { .. } => "\n\n_Jaz is running Rust._\n".to_owned(),
             Event::CodeFinished {
                 error: Some(error), ..

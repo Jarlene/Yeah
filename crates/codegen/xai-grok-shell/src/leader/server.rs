@@ -221,6 +221,7 @@ impl LeaderServerControlState {
             jaz_v2: true,
             jaz_bundled_rust_src: true,
             jaz_console_v1: true,
+            jaz_console_v2: true,
         }
     }
 }

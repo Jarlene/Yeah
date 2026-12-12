@@ -1716,7 +1716,7 @@ async fn connect_to_leader(
         .registration()
         .leader_capabilities
         .as_ref()
-        .is_some_and(|caps| caps.jaz_console_v1)
+        .is_some_and(|caps| caps.jaz_console_v2)
     {
         client.cancel();
         return Err(ConnectionError::MissingJazCapability(
@@ -2093,7 +2093,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let socket = temp.path().join("pre-jaz.sock");
         let mut caps = fake_caps(true, true);
-        caps.jaz_console_v1 = false;
+        caps.jaz_console_v2 = false;
         let fake = spawn_fake_leader(
             socket.clone(),
             FakeLeaderBehavior::Normal {

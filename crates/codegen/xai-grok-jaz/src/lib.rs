@@ -43,12 +43,22 @@ pub struct Evaluation {
     pub output: Vec<String>,
 }
 
+/// Model output for one cell, with length-limited text kept for feedback only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ModelReply {
+    Code(String),
+    Truncated(String),
+}
+
 #[derive(Clone, Debug)]
 pub enum Event {
     InvokeStarted {
         depth: usize,
     },
     ModelStarted {
+        depth: usize,
+    },
+    ModelOutputTruncated {
         depth: usize,
     },
     CodeStarted {
@@ -75,6 +85,10 @@ pub enum Event {
 #[async_trait]
 pub trait Host: Send + Sync + 'static {
     async fn complete(&self, messages: &[Message]) -> Result<String, String>;
+
+    async fn complete_cell(&self, messages: &[Message]) -> Result<ModelReply, String> {
+        self.complete(messages).await.map(ModelReply::Code)
+    }
 
     fn tools(&self) -> Vec<ToolSpec> {
         Vec::new()

@@ -12,7 +12,7 @@ const DELEGATE: &str = r##"let answer = invoke("Solve it", r#"{"seed":21,"names"
 
 #[derive(Default)]
 struct MockHost {
-    code: Mutex<VecDeque<&'static str>>,
+    replies: Mutex<VecDeque<ModelReply>>,
     messages: Mutex<Vec<Vec<Message>>>,
     tools_called: Mutex<Vec<(String, Value)>>,
     events: Mutex<Vec<Event>>,
@@ -20,8 +20,15 @@ struct MockHost {
 
 impl MockHost {
     fn new(code: impl IntoIterator<Item = &'static str>) -> Arc<Self> {
+        Self::with_replies(
+            code.into_iter()
+                .map(|source| ModelReply::Code(source.into())),
+        )
+    }
+
+    fn with_replies(replies: impl IntoIterator<Item = ModelReply>) -> Arc<Self> {
         Arc::new(Self {
-            code: Mutex::new(code.into_iter().collect()),
+            replies: Mutex::new(replies.into_iter().collect()),
             ..Self::default()
         })
     }
@@ -30,12 +37,18 @@ impl MockHost {
 #[async_trait]
 impl Host for MockHost {
     async fn complete(&self, messages: &[Message]) -> Result<String, String> {
+        match self.complete_cell(messages).await? {
+            ModelReply::Code(code) => Ok(code),
+            ModelReply::Truncated(_) => Err("truncated test completion".into()),
+        }
+    }
+
+    async fn complete_cell(&self, messages: &[Message]) -> Result<ModelReply, String> {
         self.messages.lock().unwrap().push(messages.to_vec());
-        self.code
+        self.replies
             .lock()
             .unwrap()
             .pop_front()
-            .map(String::from)
             .ok_or_else(|| "mock response queue is empty".into())
     }
 
@@ -188,6 +201,64 @@ fn session_with_limits(limits: Limits) -> Session {
 
 fn test_session() -> Session {
     session_with_limits(Limits::default())
+}
+
+#[tokio::test]
+async fn retries_partial_and_empty_truncation_without_executing_either_cell() {
+    let incomplete = "finish(base + 3);";
+    let host = MockHost::with_replies([
+        ModelReply::Truncated(incomplete.into()),
+        ModelReply::Truncated(String::new()),
+        ModelReply::Code("finish(42);".into()),
+    ]);
+    let value = test_session()
+        .prompt("Return a number", host.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(value, 42);
+    let calls = host.messages.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+    assert!(
+        calls[1]
+            .iter()
+            .any(|message| { message.role == Role::Assistant && message.content == incomplete })
+    );
+    assert!(
+        calls[2]
+            .iter()
+            .all(|message| { message.role != Role::Assistant || !message.content.is_empty() })
+    );
+    assert_eq!(
+        calls[2]
+            .iter()
+            .filter(|message| message.content.contains("The model output was cut off"))
+            .count(),
+        2
+    );
+    let events = host.events.lock().unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::CodeStarted { .. }))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn truncated_completions_consume_the_existing_call_budget() {
+    let host = MockHost::with_replies([
+        ModelReply::Truncated(String::new()),
+        ModelReply::Code("finish(42);".into()),
+    ]);
+    let result = session_with_limits(Limits {
+        model_calls: 1,
+        ..Limits::default()
+    })
+    .prompt("Return a number", host.clone(), CancellationToken::new())
+    .await;
+    assert_eq!(result, Err(Error::ModelBudget));
+    assert_eq!(host.messages.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

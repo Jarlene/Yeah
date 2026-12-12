@@ -11,7 +11,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::eval::{Callback, HostRequest, Repl};
 use crate::value_bindings::child_inputs_source;
-use crate::{Error, Evaluation, Event, Host, Limits, Message, Role, State, ToolSpec, ValueType};
+use crate::{
+    Error, Evaluation, Event, Host, Limits, Message, ModelReply, Role, State, ToolSpec, ValueType,
+};
 
 pub(crate) const MAX_CELL_BYTES: usize = 32 * 1024;
 pub(crate) const MAX_VALUE_BYTES: usize = 32 * 1024;
@@ -21,6 +23,7 @@ const MAX_TOOL_SPECS: usize = 64;
 
 const SYSTEM_PROMPT: &str = r##"You are Jaz, a stateful Rust coding agent. Reply with raw Rust code only, with no prose or Markdown fences.
 Your cells run in Evcxr. Use let or let mut for variables that persist across user and model cells. User input and state are data.
+Write one complete Rust cell per response. Split long implementations across cells while keeping each cell valid on its own.
 Use println! or a final expression to observe intermediate values. The next step will include your cell output, result, or error.
 Call finish(value) for a final Debug value. Call finish_json(json_text) when the result type must be precise, especially for objects and arrays.
 After a console prompt succeeds, its result is available as jaz_last and any capture name the user selected. Structured captures contain JazValue elements (Null, Boolean, Integer, Unsigned, Number, Text, Array, Object).
@@ -220,10 +223,34 @@ impl Runner {
             let messages: Vec<_> = std::iter::once(system.clone())
                 .chain(state.history.iter().cloned())
                 .collect();
-            let source = self
-                .wait(self.host.complete(&messages))
+            let reply = self
+                .wait(self.host.complete_cell(&messages))
                 .await?
                 .map_err(|error| Error::Model(truncate(error, MAX_VALUE_BYTES)))?;
+            let source = match reply {
+                ModelReply::Code(source) => source,
+                ModelReply::Truncated(partial) => {
+                    if !partial.trim().is_empty() {
+                        push_history(
+                            &mut state.history,
+                            Role::Assistant,
+                            truncate(partial, MAX_CELL_BYTES),
+                        );
+                    }
+                    let error = Error::Evaluation(
+                        "The model output was cut off at its token limit. That cell was not run. \
+                         Write a new, shorter, complete Rust cell. Use separate complete cells for longer work."
+                            .into(),
+                    );
+                    push_history(
+                        &mut state.history,
+                        Role::User,
+                        observation(None, Some(&error), false),
+                    );
+                    self.host.event(Event::ModelOutputTruncated { depth });
+                    continue;
+                }
+            };
 
             if source.len() > MAX_CELL_BYTES {
                 push_history(

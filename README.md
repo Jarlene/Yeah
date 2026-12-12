@@ -89,6 +89,9 @@ to write and run Rust in an isolated Evcxr REPL. The model sees each cell's outp
 before writing the next cell, and you can use the same variables from `/jaz code`.
 The TUI shows the Rust code as the model writes it, followed by each cell's
 output or compiler diagnostics and the final task result.
+Jaz uses the active model's output limit. If generation reaches the limit, Jaz
+asks for a shorter, complete cell within the current turn's budget. Only
+completed cells are sent to the REPL.
 
 Grok Build embeds the standard-library sources for Rust 1.94.0. Install the
 compiler and Cargo with `rustup toolchain install 1.94.0 --profile minimal`.

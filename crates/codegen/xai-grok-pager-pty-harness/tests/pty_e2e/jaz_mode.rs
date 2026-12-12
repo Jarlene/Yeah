@@ -1,6 +1,6 @@
 use super::common::*;
 use xai_grok_pager_pty_harness::{
-    InferenceEndpoint, InferenceExpectation, InferenceRequestMatcher, inference_requests,
+    InferenceEndpoint, InferenceExpectation, InferenceRequestMatcher, MockModel, inference_requests,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -15,6 +15,86 @@ async fn jaz_mode_in_tui() {
     let content = ContentController::start().await.expect("start content");
     let mut harness = spawn_tui(&content, "--no-leader");
     verify_jaz_session(&content, &mut harness);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored"]
+async fn jaz_retries_truncated_model_output_on_responses() {
+    verify_jaz_length_recovery("responses", "/responses").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored"]
+async fn jaz_retries_truncated_model_output_on_chat_completions() {
+    verify_jaz_length_recovery("chat_completions", "/chat/completions").await;
+}
+
+async fn verify_jaz_length_recovery(backend: &str, path: &str) {
+    const LIMIT_OBSERVATION: &str = "The model output was cut off at its token limit";
+    const TASK: &str = "JAZ_TEST_OUTPUT_LIMIT";
+    let content = ContentController::start_with_models(vec![
+        MockModel::new("test-model").with_api_backend(backend),
+    ])
+    .await
+    .expect("start content");
+    let mut harness = spawn_tui(&content, "--no-leader");
+    start_session(&content, &mut harness);
+
+    let partial = expect_jaz_reply(
+        &content,
+        "first Jaz reply hits the output limit with code",
+        TASK,
+        false,
+        |endpoint| {
+            // The collected prefix is valid Rust, but its terminal event says it is incomplete.
+            ScriptedResponse::output_limit(
+                endpoint,
+                r#"finish(concat!("JAZ_PREFIX_", "EXECUTED"));"#,
+                "test-model",
+            )
+        },
+    );
+    let empty = expect_jaz_reply(
+        &content,
+        "first Jaz retry hits the output limit before writing code",
+        LIMIT_OBSERVATION,
+        false,
+        |endpoint| ScriptedResponse::output_limit(endpoint, "", "test-model"),
+    );
+    let recovered = expect_jaz_step(
+        &content,
+        "second Jaz retry returns a complete cell",
+        LIMIT_OBSERVATION,
+        r#"finish(concat!("JAZ_OUTPUT_RETRY_", "OK"));"#,
+        false,
+    );
+    submit(&mut harness, &format!("/jaz {TASK}"));
+    wait(&mut harness, "JAZ_OUTPUT_RETRY_OK");
+    assert_step(&partial);
+    assert_step(&empty);
+    assert_step(&recovered);
+    let transcript = harness.full_text();
+    assert!(transcript.contains("Jaz hit the model output limit"));
+    assert!(!transcript.contains("JAZ_PREFIX_EXECUTED"));
+    assert!(!transcript.contains("Jaz model request failed"));
+    let requests: Vec<_> = inference_requests(&content)
+        .into_iter()
+        .filter_map(|entry| Some((entry.path, entry.body?)))
+        .filter(|(_, body)| body.to_string().contains(TASK))
+        .collect();
+    assert_eq!(requests.len(), 3);
+    for (request_path, body) in requests {
+        assert!(
+            request_path.ends_with(path),
+            "unexpected backend: {request_path}"
+        );
+        for field in ["max_output_tokens", "max_completion_tokens", "max_tokens"] {
+            assert_ne!(
+                body.get(field).and_then(serde_json::Value::as_u64),
+                Some(4096)
+            );
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -97,7 +177,7 @@ async fn jaz_mode_with_default_leader_in_tui() {
             .any(|entry| {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                (name.starts_with("leader-desktop-jaz4") || name.starts_with("leader-jaz4"))
+                (name.starts_with("leader-desktop-jaz5") || name.starts_with("leader-jaz5"))
                     && name.ends_with(endpoint_evidence)
             }),
         "TUI did not use the Jaz-enabled leader's default endpoint"
@@ -350,6 +430,24 @@ fn expect_jaz_step(
     code: &str,
     blocked: bool,
 ) -> [InferenceExpectation; 4] {
+    expect_jaz_reply(content, label, fragment, blocked, |endpoint| {
+        ScriptedResponse::sse(match endpoint {
+            InferenceEndpoint::Responses => sse::responses_api_script_exact(code, "test-model"),
+            InferenceEndpoint::ChatCompletions => {
+                sse::chat_completion_script_exact(code, "test-model")
+            }
+            InferenceEndpoint::Messages => unreachable!("not a Jaz test transport"),
+        })
+    })
+}
+
+fn expect_jaz_reply(
+    content: &ContentController,
+    label: &str,
+    fragment: &'static str,
+    blocked: bool,
+    response: impl Fn(InferenceEndpoint) -> ScriptedResponse,
+) -> [InferenceExpectation; 4] {
     use InferenceEndpoint::{ChatCompletions, Responses};
     use InferenceRequestMatcher as Match;
 
@@ -358,28 +456,28 @@ fn expect_jaz_step(
     [
         (
             "Responses foreground",
+            Responses,
             Match::foreground_containing(Responses, fragment),
-            sse::responses_api_script_exact(code, "test-model"),
         ),
         (
             "Responses auxiliary",
+            Responses,
             Match::auxiliary_containing(Responses, fragment),
-            sse::responses_api_script_exact(code, "test-model"),
         ),
         (
             "Chat Completions foreground",
+            ChatCompletions,
             Match::foreground_containing(ChatCompletions, fragment),
-            sse::chat_completion_script_exact(code, "test-model"),
         ),
         (
             "Chat Completions auxiliary",
+            ChatCompletions,
             Match::auxiliary_containing(ChatCompletions, fragment),
-            sse::chat_completion_script_exact(code, "test-model"),
         ),
     ]
-    .map(|(route, matcher, events)| {
+    .map(|(route, endpoint, matcher)| {
         let label = format!("{label} ({route})");
-        let response = ScriptedResponse::sse(events);
+        let response = response(endpoint);
         if blocked {
             content.expect_response_blocked(label, matcher, response)
         } else {
