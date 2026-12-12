@@ -1,6 +1,6 @@
 use crate::agent::Agent;
 use crate::compaction::CompactionPolicy;
-use crate::config::{AGENT_TASK_CLASSIFIER_RE, short_tool_name};
+use crate::config::{AGENT_TASK_CLASSIFIER_RE, short_tool_name, tool_id_matches};
 use crate::config::{AgentDefinition, BuiltinAgentName, PermissionMode, PromptMode};
 use crate::error::AgentBuildError;
 use crate::prompt::context::{PromptAudience, PromptContext};
@@ -16,7 +16,7 @@ use xai_grok_tools::implementations::grok_build::task::model_policy::{
     TaskModelSelection, TaskParams,
 };
 use xai_grok_tools::notification::ToolNotificationHandle;
-use xai_grok_tools::registry::types::SessionContext;
+use xai_grok_tools::registry::types::{SessionContext, ToolConfig};
 use xai_grok_tools::types::tool::ToolKind;
 /// Builds an [`Agent`] from an [`AgentDefinition`] (`from_definition`) or programmatic `with_*` calls, plus session context.
 #[derive(Clone)]
@@ -769,19 +769,21 @@ impl AgentBuilder {
                     | BuiltinAgentName::GrokBuildAskUser
             )
         );
-        if self.prompt_audience == PromptAudience::Primary
-            && is_parent_grok_build
-            && definition.inject_default_tools
-            && xai_grok_tools::desktop::available()
+        let desktop_tool = ToolConfig::from(&xai_grok_tools::desktop::DesktopTool);
+        let desktop_allowed = self.prompt_audience == PromptAudience::Primary
             && self.terminal_backend.runs_on_host()
+            && (definition.tools.is_empty()
+                || tool_id_matches(&definition.tools, &desktop_tool.id));
+        if !desktop_allowed {
+            tool_config.tools.retain(|tool| tool.id != desktop_tool.id);
+        } else if xai_grok_tools::desktop::available()
+            && definition.supports_local_computer_use()
             && !tool_config
                 .tools
                 .iter()
-                .any(|tool| tool.kind == Some(ToolKind::Desktop))
+                .any(|tool| tool.id == desktop_tool.id)
         {
-            tool_config
-                .tools
-                .push((&xai_grok_tools::desktop::DesktopTool).into());
+            tool_config.tools.push(desktop_tool);
         }
         if self.prompt_audience == PromptAudience::Primary
             && is_parent_grok_build
@@ -1479,43 +1481,120 @@ mod tests {
         desktop::enable();
         assert!(ToolRegistryBuilder::new().has_tool_id("Desktop:computer_use"));
         let work = tempfile::tempdir().unwrap();
-        let mut definition = crate::config::AgentDefinition::default_grok_build();
-        definition.discover_skills = false;
-        definition.agents_md = false;
         let backend = Arc::new(LocalTerminalBackend::new());
         let builder = AgentBuilder::new(
             work.path().to_path_buf(),
             backend,
             ToolNotificationHandle::noop(),
         )
-        .from_definition(definition)
         .with_subagents_enabled(false);
-        for non_interactive in [false, true] {
-            let agent = builder
-                .clone()
-                .with_is_non_interactive(non_interactive)
+
+        async fn desktop_count(builder: AgentBuilder, mut definition: AgentDefinition) -> usize {
+            definition.discover_skills = false;
+            definition.agents_md = false;
+            builder
+                .from_definition(definition)
                 .build()
                 .await
-                .unwrap();
-            let definitions = agent.tool_definitions_builtins_only().await;
-            let tools = definitions
-                .iter()
-                .filter(|definition| definition.function.name == TOOL_NAME)
-                .collect::<Vec<_>>();
-            assert_eq!(tools.len(), 1);
-        }
-        let subagent = builder
-            .with_prompt_audience(PromptAudience::Subagent)
-            .build()
-            .await
-            .unwrap();
-        assert!(
-            subagent
+                .unwrap()
                 .tool_definitions_builtins_only()
                 .await
                 .iter()
-                .all(|tool| tool.function.name != TOOL_NAME)
+                .filter(|tool| tool.function.name == TOOL_NAME)
+                .count()
+        }
+
+        for variant in [
+            BuiltinAgentName::GrokBuild,
+            BuiltinAgentName::GrokBuildPlan,
+            BuiltinAgentName::GrokBuildPlanNoSubagents,
+            BuiltinAgentName::GrokBuildAskUser,
+            BuiltinAgentName::GrokBuildConcise,
+            BuiltinAgentName::GrokBuildOrchestrator,
+        ] {
+            let builtin = variant.definition();
+            let mut profile = AgentDefinition::from_json(&builtin.to_json_value()).unwrap();
+            assert!(profile.builtin_name.is_none());
+            profile.tool_config.tools.reverse();
+            for definition in [builtin, profile] {
+                assert_eq!(
+                    desktop_count(builder.clone(), definition).await,
+                    1,
+                    "{variant}"
+                );
+            }
+        }
+        let minimal_profile = AgentDefinition::from_json(&serde_json::json!({
+            "name": "grok-build",
+            "description": "Grok Build",
+        }))
+        .unwrap();
+        assert_eq!(desktop_count(builder.clone(), minimal_profile).await, 1);
+
+        let default_definition = AgentDefinition::grok_build_plan();
+        let mut hashline_profile =
+            AgentDefinition::from_json(&default_definition.to_json_value()).unwrap();
+        hashline_profile.override_file_tools(
+            ["hashline_read", "hashline_edit", "hashline_grep"]
+                .map(|name| ToolConfig::from_id(format!("GrokBuildHashline:{name}")))
+                .to_vec(),
         );
+        assert_eq!(desktop_count(builder.clone(), hashline_profile).await, 1);
+        assert_eq!(
+            desktop_count(
+                builder.clone().with_is_non_interactive(true),
+                default_definition.clone(),
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            desktop_count(
+                builder
+                    .clone()
+                    .with_prompt_audience(PromptAudience::Subagent),
+                default_definition,
+            )
+            .await,
+            0
+        );
+
+        let mut codex = AgentDefinition::codex();
+        codex.name = BuiltinAgentName::GrokBuildPlan.as_ref().into();
+        let codex = AgentDefinition::from_json(&codex.to_json_value()).unwrap();
+        assert_eq!(desktop_count(builder.clone(), codex).await, 0);
+
+        let mut curated = AgentDefinition::grok_build_orchestrator();
+        curated.tool_config.tools.pop();
+        let curated = AgentDefinition::from_json(&curated.to_json_value()).unwrap();
+        assert_eq!(desktop_count(builder.clone(), curated).await, 0);
+
+        let mut restricted = AgentDefinition::grok_build_orchestrator();
+        restricted.tools = vec!["read_file".into(), "unrecognized_tool".into()];
+        assert_eq!(desktop_count(builder.clone(), restricted).await, 0);
+        let mut allowed = AgentDefinition::grok_build_orchestrator();
+        allowed.tools = vec![TOOL_NAME.into()];
+        assert_eq!(desktop_count(builder.clone(), allowed.clone()).await, 1);
+        allowed.session_tools_denylist = Some(vec![TOOL_NAME.into()]);
+        // Keep a second tool when the operator removes desktop.
+        allowed.tools.push("read_file".into());
+        assert_eq!(desktop_count(builder.clone(), allowed).await, 0);
+
+        let mut denied = AgentDefinition::grok_build_orchestrator();
+        denied.disallowed_tools = vec!["Desktop:computer_use".into()];
+        assert_eq!(desktop_count(builder.clone(), denied).await, 0);
+
+        let mut predeclared = AgentDefinition::grok_build_plan();
+        predeclared
+            .tool_config
+            .tools
+            .push(ToolConfig::from_id("Desktop:computer_use"));
+        assert_eq!(
+            desktop_count(builder, predeclared).await,
+            1,
+            "a tool configured by ID is already registered"
+        );
+
         let workspace = crate::config::workspace_grok_build_toolset();
         assert!(
             workspace

@@ -12,7 +12,7 @@ use crate::scrollback::blocks::tool::search::{
     SearchFileMatch, SearchInputMeta, SearchLineMatch, SearchOutputMode, SearchToolCallBlock,
 };
 use crate::scrollback::blocks::tool::{
-    DiscoveredTool, EditHighlightPhase, EditToolCallBlock, ExecuteToolCallBlock,
+    DesktopToolBlock, DiscoveredTool, EditHighlightPhase, EditToolCallBlock, ExecuteToolCallBlock,
     IntegrationSearchToolCallBlock, LineRange, MemorySearchToolCallBlock, OtherToolCallBlock,
     ReadMediaKind, ReadToolCallBlock, ToolCallBlock, UseToolCallBlock, WebFetchToolCallBlock,
     WebSearchToolCallBlock,
@@ -1818,6 +1818,9 @@ fn tool_call_to_block(
     session_cwd: Option<&Path>,
     labels: &SubagentLabelRegistry,
 ) -> RenderBlock {
+    if let Some(block) = DesktopToolBlock::from_tool_call(tc) {
+        return RenderBlock::ToolCall(ToolCallBlock::Desktop(block));
+    }
     let success = !matches!(tc.status, acp::ToolCallStatus::Failed);
     match tc.kind {
         acp::ToolKind::Execute => {

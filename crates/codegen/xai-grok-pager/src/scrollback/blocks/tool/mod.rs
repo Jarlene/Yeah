@@ -13,7 +13,7 @@ mod use_tool;
 mod web_fetch;
 mod web_search;
 
-pub use desktop::{DesktopStatus, DesktopToolBlock};
+pub use desktop::DesktopToolBlock;
 pub use edit::{
     DiffLineOutput, DiffRenderConfig, EDIT_HL_MAX_BYTES, EDIT_HL_MAX_LINES, EditHighlightPhase,
     EditLineStyles, EditToolCallBlock, compute_file_scoped_styles, file_text_within_hl_caps,
@@ -164,6 +164,7 @@ pub enum ToolCallBlock {
     /// MCP integration tool dispatch (use_tool).
     UseTool(UseToolCallBlock),
     MemorySearch(MemorySearchToolCallBlock),
+    Desktop(DesktopToolBlock),
     SentMessage(SentMessageToolCallBlock),
     /// Skill invocation (user skills / slash commands via the Skill tool).
     Skill(OtherToolCallBlock),
@@ -184,6 +185,7 @@ macro_rules! delegate_tool {
             ToolCallBlock::IntegrationSearch(b) => b.$method($($arg),*),
             ToolCallBlock::UseTool(b) => b.$method($($arg),*),
             ToolCallBlock::MemorySearch(b) => b.$method($($arg),*),
+            ToolCallBlock::Desktop(b) => b.$method($($arg),*),
             ToolCallBlock::SentMessage(b) => b.$method($($arg),*),
             ToolCallBlock::Skill(b) => b.$method($($arg),*),
             ToolCallBlock::Other(b) => b.$method($($arg),*),
@@ -313,6 +315,9 @@ impl ToolCallBlock {
             (ToolCallBlock::UseTool(new), ToolCallBlock::UseTool(old)) => {
                 new.started_at = old.started_at;
             }
+            (ToolCallBlock::Desktop(new), ToolCallBlock::Desktop(old)) => {
+                new.started_at = old.started_at;
+            }
             (ToolCallBlock::SentMessage(new), ToolCallBlock::SentMessage(old)) => {
                 new.started_at = old.started_at;
             }
@@ -333,6 +338,7 @@ impl ToolCallBlock {
                 | ToolCallBlock::IntegrationSearch(_)
                 | ToolCallBlock::UseTool(_)
                 | ToolCallBlock::MemorySearch(_)
+                | ToolCallBlock::Desktop(_)
                 | ToolCallBlock::SentMessage(_)
                 | ToolCallBlock::Skill(_)
                 | ToolCallBlock::Other(_),
@@ -354,6 +360,7 @@ impl ToolCallBlock {
             ToolCallBlock::IntegrationSearch(b) => b.is_success(),
             ToolCallBlock::UseTool(b) => b.is_success(),
             ToolCallBlock::MemorySearch(b) => b.is_success(),
+            ToolCallBlock::Desktop(b) => b.is_success(),
             ToolCallBlock::SentMessage(b) => b.is_success(),
             ToolCallBlock::Skill(b) => b.is_success(),
             ToolCallBlock::Other(b) => b.is_success(),
@@ -375,6 +382,7 @@ impl ToolCallBlock {
             ToolCallBlock::IntegrationSearch(b) => b.started_at = Some(instant),
             ToolCallBlock::UseTool(b) => b.started_at = Some(instant),
             ToolCallBlock::MemorySearch(b) => b.started_at = Some(instant),
+            ToolCallBlock::Desktop(b) => b.started_at = Some(instant),
             ToolCallBlock::SentMessage(b) => b.started_at = Some(instant),
             ToolCallBlock::Skill(b) => b.started_at = Some(instant),
             ToolCallBlock::Other(b) => b.started_at = Some(instant),
@@ -431,6 +439,11 @@ impl ToolCallBlock {
                 }
             }
             ToolCallBlock::MemorySearch(b) => {
+                if b.started_at.is_none() {
+                    b.started_at = Some(std::time::Instant::now());
+                }
+            }
+            ToolCallBlock::Desktop(b) => {
                 if b.started_at.is_none() {
                     b.started_at = Some(std::time::Instant::now());
                 }
@@ -547,6 +560,7 @@ impl ToolCallBlock {
                 join_searchable([Some(b.query.clone()), results, b.error.clone()])
             }
             ToolCallBlock::SentMessage(b) => b.searchable_text(),
+            ToolCallBlock::Desktop(b) => Some(b.header_text()),
             ToolCallBlock::Skill(b) | ToolCallBlock::Other(b) => join_searchable([
                 Some(b.name.clone()),
                 Some(b.summary.clone()),
@@ -584,6 +598,7 @@ impl ToolCallBlock {
             ToolCallBlock::Execute(_)
             | ToolCallBlock::Edit(_)
             | ToolCallBlock::UseTool(_)
+            | ToolCallBlock::Desktop(_)
             | ToolCallBlock::SentMessage(_)
             | ToolCallBlock::Other(_) => None,
         }
@@ -598,7 +613,7 @@ impl ToolCallBlock {
             ToolCallBlock::Edit(_) => Some(VerbGroupKind::EditFile),
             ToolCallBlock::UseTool(_) => Some(VerbGroupKind::McpCall),
             ToolCallBlock::SentMessage(_) => Some(VerbGroupKind::Message),
-            ToolCallBlock::Other(_) => Some(VerbGroupKind::OtherTool),
+            ToolCallBlock::Desktop(_) | ToolCallBlock::Other(_) => Some(VerbGroupKind::OtherTool),
             ToolCallBlock::Read(_)
             | ToolCallBlock::ListDir(_)
             | ToolCallBlock::Search(_)
@@ -711,6 +726,7 @@ mod tests {
                 | ToolCallBlock::Edit(_)
                 | ToolCallBlock::UseTool(_)
                 | ToolCallBlock::SentMessage(_)
+                | ToolCallBlock::Desktop(_)
                 | ToolCallBlock::Other(_) => None,
             };
             assert_eq!(block.verb_group_kind(), expected, "block: {block:?}");

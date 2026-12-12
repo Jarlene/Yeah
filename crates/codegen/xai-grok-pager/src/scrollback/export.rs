@@ -85,6 +85,7 @@ fn tool_summary(tc: &ToolCallBlock) -> String {
         ToolCallBlock::UseTool(u) => format!("UseTool: {}", u.tool_name),
         ToolCallBlock::IntegrationSearch(_) => "IntegrationSearch (MCP tool discovery)".into(),
         ToolCallBlock::MemorySearch(_) => "MemorySearch".into(),
+        ToolCallBlock::Desktop(b) => b.header_text(),
         ToolCallBlock::SentMessage(message) => message.header_text(),
         ToolCallBlock::Skill(o) | ToolCallBlock::Other(o) => format!("Tool: {}", o.name),
     }
