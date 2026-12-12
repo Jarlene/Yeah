@@ -39,10 +39,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Matrix expansion and CT assignment
         shell: bash
-        run: bash scripts/desktop/ci matrix
+        run: bash xai-grok-gui/scripts/desktop/ci matrix
       - name: Environment isolation
         shell: bash
-        run: bash scripts/desktop/ci env-isolation
+        run: bash xai-grok-gui/scripts/desktop/ci env-isolation
       - name: Start X11 server (linux-x11)
         if: matrix.platform == 'linux-x11'
         shell: bash
@@ -69,7 +69,7 @@ jobs:
         run: |
           set -euo pipefail
           for ct in ${{ join(matrix.ct, ' ') }}; do
-            bash scripts/desktop/ci ct "$ct"
+            bash xai-grok-gui/scripts/desktop/ci ct "$ct"
           done
       - name: Full desktop suites
         shell: bash
