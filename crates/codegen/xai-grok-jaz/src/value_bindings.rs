@@ -106,7 +106,11 @@ pub(crate) fn validate_data_name(name: &str) -> Result<(), Error> {
 }
 
 pub(crate) fn data_source(value: &Value, name: &str) -> String {
-    format!("let {name} = {};", rust_literal(value))
+    format!(
+        "let {name}: {} = {};",
+        rust_type(value),
+        rust_literal(value)
+    )
 }
 
 pub(crate) fn child_inputs_source(inputs: &Map<String, Value>) -> Result<String, Error> {
@@ -136,23 +140,27 @@ pub(crate) fn capture_source(value: &Value, expected: ValueType, name: Option<&s
     {
         (format!("{number:?}_f64"), "f64")
     } else {
-        let ty = match value {
-            Value::Null => "()",
-            Value::Bool(_) => "bool",
-            Value::Number(number) if number.is_i64() => "i64",
-            Value::Number(number) if number.is_u64() => "u64",
-            Value::Number(_) => "f64",
-            Value::String(_) => "String",
-            Value::Array(_) => "Vec<JazValue>",
-            Value::Object(_) => "std::collections::BTreeMap<String, JazValue>",
-        };
-        (rust_literal(value), ty)
+        (rust_literal(value), rust_type(value))
     };
     let mut source = format!("let {LAST_RESULT_NAME}: {ty} = {expression};");
     if let Some(name) = name.filter(|name| *name != LAST_RESULT_NAME) {
         source.push_str(&format!("\nlet {name}: {ty} = {LAST_RESULT_NAME}.clone();"));
     }
     source
+}
+
+// Evcxr must recover the type across cells, including for nested containers.
+fn rust_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "()",
+        Value::Bool(_) => "bool",
+        Value::Number(number) if number.is_i64() => "i64",
+        Value::Number(number) if number.is_u64() => "u64",
+        Value::Number(_) => "f64",
+        Value::String(_) => "String",
+        Value::Array(_) => "Vec<JazValue>",
+        Value::Object(_) => "std::collections::BTreeMap<String, JazValue>",
+    }
 }
 
 fn rust_literal(value: &Value) -> String {
@@ -252,6 +260,6 @@ mod tests {
         assert!(lines[0].contains("preserve compiler state"));
         assert!(lines[0].contains("preserve Jaz helper"));
         assert!(lines[0].contains(&"x".repeat(MAX_CELL_BYTES / 2)));
-        assert_eq!(lines[1], "let seed = 21_i64;");
+        assert_eq!(lines[1], "let seed: i64 = 21_i64;");
     }
 }

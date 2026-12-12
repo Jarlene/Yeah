@@ -152,17 +152,17 @@ impl Evaluator for MockRepl {
             }
             "loop {}" => std::future::pending::<()>().await,
             source if source.starts_with("let inputs_json = ") => {
-                assert!(source.lines().any(|line| line == "let seed = 21_i64;"));
+                assert!(source.lines().any(|line| line == "let seed: i64 = 21_i64;"));
                 assert!(source.lines().any(|line| line
-                    == "let names = Vec::<JazValue>::from([JazValue::Text(\"Ada\".to_owned())]);"));
-                assert!(!source.lines().any(|line| line.starts_with("let tool =")));
-                assert!(!source.lines().any(|line| line.starts_with("let bad-key =")));
+                    == "let names: Vec<JazValue> = Vec::<JazValue>::from([JazValue::Text(\"Ada\".to_owned())]);"));
+                assert!(!source.lines().any(|line| line.starts_with("let tool")));
+                assert!(!source.lines().any(|line| line.starts_with("let bad-key")));
                 self.variables.insert("inputs_json".into(), json!("&str"));
                 self.variables.insert("seed".into(), json!("i64"));
                 self.variables
                     .insert("names".into(), json!("Vec<JazValue>"));
             }
-            "let prev = \"saved transcript\".to_owned();" => {
+            "let prev: String = \"saved transcript\".to_owned();" => {
                 self.variables.insert("prev".into(), json!("String"));
             }
             source => panic!("unexpected simulated Evcxr cell {source:?}"),
