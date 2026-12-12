@@ -220,6 +220,7 @@ impl LeaderServerControlState {
             cursor_worker: cursor_worker::COMPILED_IN,
             jaz_v2: true,
             jaz_bundled_rust_src: true,
+            jaz_console_v1: true,
         }
     }
 }

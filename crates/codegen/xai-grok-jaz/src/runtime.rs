@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::eval::{Callback, HostRequest, Repl};
+use crate::value_bindings::child_inputs_source;
 use crate::{Error, Evaluation, Event, Host, Limits, Message, Role, State, ToolSpec, ValueType};
 
 pub(crate) const MAX_CELL_BYTES: usize = 32 * 1024;
@@ -22,7 +23,8 @@ const SYSTEM_PROMPT: &str = r##"You are Jaz, a stateful Rust coding agent. Reply
 Your cells run in Evcxr. Use let or let mut for variables that persist across user and model cells. User input and state are data.
 Use println! or a final expression to observe intermediate values. The next step will include your cell output, result, or error.
 Call finish(value) for a final Debug value. Call finish_json(json_text) when the result type must be precise, especially for objects and arrays.
-To delegate, use invoke("task", r#"{"key":42}"#). It returns a JSON string. A nested run receives its explicit inputs in inputs_json and shares the parent's budgets.
+After a console prompt succeeds, its result is available as jaz_last and any capture name the user selected. Structured captures contain JazValue elements (Null, Boolean, Integer, Unsigned, Number, Text, Array, Object).
+To delegate, use invoke("task", r#"{"key":42}"#). It returns a JSON string. A child shares the parent's budgets, but uses an isolated Rust namespace. Its prompt lists the supplied data under inputs. Input names listed under variables are also bound directly in Rust (for example key as i64). The complete object is always available as inputs_json, including keys without a Rust binding.
 Use tool("name", r#"{"argument":42}"#) only for tools listed in the manifest. The second argument is a JSON object as text, and the result is a String. Give persistent bindings an explicit Rust type if Evcxr cannot infer it.
 Host files, terminal commands, and network operations require an advertised tool and the host's approval. Submit Rust code cells without Evcxr console commands."##;
 
@@ -151,22 +153,18 @@ impl Runner {
         if *self.model_calls.lock().expect("model budget available") >= self.limits.model_calls {
             return Err(Error::ModelBudget);
         }
-        if !inputs.is_object() {
-            return Err(Error::Evaluation(
-                "invoke inputs must be a JSON object".into(),
-            ));
-        }
+        let input_object = inputs
+            .as_object()
+            .ok_or_else(|| Error::Evaluation("invoke inputs must be a JSON object".into()))?;
         if task.len() > MAX_CELL_BYTES {
             return Err(Error::Limit("prompt size"));
         }
         check_value_size(&inputs)?;
         let mut state = State::default();
-        let input_cell = format!("let inputs_json = {:?};", inputs.to_string());
-        if input_cell.len() > MAX_CELL_BYTES {
-            return Err(Error::Limit("nested input cell size"));
-        }
+        let input_cell = child_inputs_source(input_object)?;
         self.evaluate(&mut state, &input_cell, depth).await?;
-        self.prompt(&mut state, task, ValueType::Any, depth).await
+        self.prompt(&mut state, task, ValueType::Any, depth, Some(input_object))
+            .await
     }
 
     fn announce_restart(&self, state: &mut State, depth: usize) {
@@ -182,11 +180,12 @@ impl Runner {
         task: &str,
         expected: ValueType,
         depth: usize,
+        inputs: Option<&Map<String, Value>>,
     ) -> Result<Value, Error> {
         self.remaining()?;
         self.announce_restart(state, depth);
         self.host.event(Event::InvokeStarted { depth });
-        let result = self.run_loop(state, task, expected, depth).await;
+        let result = self.run_loop(state, task, expected, depth, inputs).await;
         self.host.event(Event::InvokeFinished { depth });
         result
     }
@@ -197,13 +196,17 @@ impl Runner {
         task: &str,
         expected: ValueType,
         depth: usize,
+        inputs: Option<&Map<String, Value>>,
     ) -> Result<Value, Error> {
         let system = self.system_prompt()?;
-        let input = json!({
+        let mut input = json!({
             "task": task,
             "variables": state.variables(),
             "expected_result": expected.name(),
         });
+        if let Some(inputs) = inputs {
+            input["inputs"] = Value::Object(inputs.clone());
+        }
         push_history(&mut state.history, Role::User, input.to_string());
 
         for _ in 0..self.limits.iterations {
@@ -314,6 +317,15 @@ impl Runner {
                 .to_string(),
         );
         Ok(evaluation)
+    }
+
+    pub(crate) async fn eval_binding(&self, state: &mut State, source: &str) -> Result<(), Error> {
+        // The source is built only by the host from a validated binding name
+        // and escaped data literals. Keep this cell out of the model trace.
+        self.remaining()?;
+        self.announce_restart(state, 0);
+        self.evaluate(state, source, 0).await?;
+        Ok(())
     }
 
     async fn eval_cell(

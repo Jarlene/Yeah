@@ -273,6 +273,18 @@ impl Drain {
 }
 
 const PRELUDE: &str = r#"
+#[derive(Clone, Debug, PartialEq)]
+enum JazValue {
+    Null,
+    Boolean(bool),
+    Integer(i64),
+    Unsigned(u64),
+    Number(f64),
+    Text(String),
+    Array(Vec<JazValue>),
+    Object(std::collections::BTreeMap<String, JazValue>),
+}
+
 fn __grok_jaz_hex(input: &str) -> String {
     use std::fmt::Write as _;
     let mut encoded = String::new();

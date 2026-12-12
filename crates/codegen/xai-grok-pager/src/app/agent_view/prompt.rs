@@ -94,6 +94,21 @@ impl AgentView {
         registry: &ActionRegistry,
         prompt_paging: bool,
     ) -> InputOutcome {
+        // Kitty can report the physical Shift+1 chord rather than its character.
+        // In Jaz this is text, so normalize the chord before normal composition.
+        let jaz_bang = KeyEvent {
+            code: KeyCode::Char('!'),
+            modifiers: KeyModifiers::NONE,
+            ..*key
+        };
+        let key = if self.jaz_active
+            && key.code == KeyCode::Char('1')
+            && key.modifiers == KeyModifiers::SHIFT
+        {
+            &jaz_bang
+        } else {
+            key
+        };
         // Taken first so only a stash made after this key leaves the next Ctrl+Z armed
         let stash_undo_armed = self
             .prompt_stash
@@ -429,8 +444,9 @@ impl AgentView {
             return InputOutcome::Changed;
         }
 
-        // 0d. Bash mode activation: `!` on empty prompt enters bash mode.
-        if self.prompt_input_mode == PromptInputMode::Normal
+        // 0d. Bash mode activation: `!` on an empty Grok prompt enters Bash mode.
+        if !self.jaz_active
+            && self.prompt_input_mode == PromptInputMode::Normal
             && is_bang_key(key)
             && self.prompt.text().is_empty()
             && !self.prompt.file_search_visible()
@@ -864,10 +880,12 @@ impl AgentView {
     }
 
     /// Put a history entry into the composer (shared by browse-mode live populate and the accept paths).
-    /// `! cmd` entries restore bash mode with the prefix stripped; other entries force Normal.
+    /// `! cmd` entries restore Bash mode in Grok and stay as text in Jaz.
     /// A Bash flip mid-browse is always the browse's own doing, since browse only activates from Normal input mode.
     fn populate_prompt_from_history(&mut self, text: &str) {
-        if let Some(cmd) = text.strip_prefix("! ") {
+        if !self.jaz_active
+            && let Some(cmd) = text.strip_prefix("! ")
+        {
             self.prompt_input_mode = PromptInputMode::Bash;
             self.prompt.set_text_discarding_images(cmd);
         } else {
@@ -896,8 +914,9 @@ impl AgentView {
     /// Commit a recalled history entry into the composer.
     /// Shared by the keyboard accept and the mouse click, which drifted apart once and left the mouse path holding a duplicate draft.
     pub(in crate::app) fn accept_history_entry(&mut self, text: &str) {
-        // Restore bash mode from a `! ` history entry unless Remember is active.
-        if self.prompt_input_mode != PromptInputMode::Remember
+        // Restore Bash mode from a `! ` history entry outside Jaz and Remember.
+        if !self.jaz_active
+            && self.prompt_input_mode != PromptInputMode::Remember
             && let Some(cmd) = text.strip_prefix("! ")
         {
             self.prompt_input_mode = PromptInputMode::Bash;

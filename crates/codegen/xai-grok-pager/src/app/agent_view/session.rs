@@ -37,6 +37,7 @@ impl AgentView {
     /// A stale cursor relies on exact-match failure for safety; a stale highwater could dedup-drop the new session's events outright.
     pub(crate) fn bind_session_id(&mut self, session_id: agent_client_protocol::SessionId) {
         if self.session.session_id.as_ref() != Some(&session_id) {
+            self.jaz_active = false;
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
             self.last_seen_event_id = None;
             self.last_seen_event_seq = None;
@@ -77,11 +78,19 @@ impl AgentView {
     }
     /// Unbind this view from its current session identity.
     pub(crate) fn unbind_session_id(&mut self) {
+        self.jaz_active = false;
         if self.session.session_id.take().is_some() {
             self.session_binding_epoch = self.session_binding_epoch.wrapping_add(1);
             self.deferred_subagent_finishes.clear();
             self.clear_minimal_btw_lifecycle();
             self.clear_kept_plan();
+        }
+    }
+
+    pub(crate) fn set_jaz_active(&mut self, active: bool) {
+        self.jaz_active = active;
+        if active && self.prompt_input_mode == PromptInputMode::Bash {
+            self.prompt_input_mode = PromptInputMode::Normal;
         }
     }
     /// Record a prompt id this client originated (sent to the agent as the turn driver).
@@ -181,6 +190,7 @@ impl AgentView {
             dock_hidden: false,
             prompt_mode: PromptMode::Normal,
             prompt_input_mode: PromptInputMode::Normal,
+            jaz_active: false,
             multiline_mode: false,
             vim_mode: crate::appearance::cache::load_vim_mode(),
             input_mode: InputMode::Vim,

@@ -253,6 +253,9 @@ pub struct LeaderCapabilities {
     /// Whether this leader embeds Rust library sources for Jaz.
     #[serde(default)]
     pub jaz_bundled_rust_src: bool,
+    /// Whether this leader supports typed captures and interactive Jaz modes.
+    #[serde(default)]
+    pub jaz_console_v1: bool,
 }
 
 /// Prefix of the `last_error` a `stopped_link_required` door reports: the worker crate's
@@ -839,6 +842,7 @@ mod tests {
                 cursor_worker: true,
                 jaz_v2: true,
                 jaz_bundled_rust_src: true,
+                jaz_console_v1: true,
             }),
         };
 
@@ -860,6 +864,7 @@ mod tests {
                     cursor_worker: true,
                     jaz_v2: true,
                     jaz_bundled_rust_src: true,
+                    jaz_console_v1: true,
                 }),
             } if profile_formats == vec![ProfileArtifactFormat::Svg]
         ));
@@ -878,6 +883,7 @@ mod tests {
         let evcxr: LeaderCapabilities = serde_json::from_str(r#"{"jaz_v2":true}"#).unwrap();
         assert!(evcxr.jaz_v2);
         assert!(!evcxr.jaz_bundled_rust_src);
+        assert!(!evcxr.jaz_console_v1);
     }
 
     #[test]

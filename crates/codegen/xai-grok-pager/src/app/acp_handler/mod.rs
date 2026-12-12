@@ -316,6 +316,20 @@ fn handle_inner(msg: AcpClientMessage, app: &mut AppView) -> bool {
                         }
                         let had_activity_before = agent.session.tracker.activity().is_some();
                         let update = notif.request.update;
+                        if !meta.is_replay
+                            && agent.session.session_id.as_ref() == Some(&notif.request.session_id)
+                            && let acp::SessionUpdate::AgentMessageChunk(chunk) = &update
+                            && let Some(chunk_meta) = chunk.meta.as_ref()
+                            && chunk_meta
+                                .get("hostTurn")
+                                .and_then(serde_json::Value::as_bool)
+                                == Some(true)
+                            && let Some(active) = chunk_meta
+                                .get("grokJazActive")
+                                .and_then(serde_json::Value::as_bool)
+                        {
+                            agent.set_jaz_active(active);
+                        }
                         let (is_visible_kind, is_bash) = if meta.is_replay {
                             (
                                 crate::acp::tracker::is_agent_output_update(&update),

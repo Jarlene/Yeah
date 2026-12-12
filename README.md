@@ -100,15 +100,25 @@ Jaz runs under Seatbelt on macOS and requires Bubblewrap (`bwrap`) on Linux.
 ```text
 /jaz
 /jaz code let items = [2, 4, 6];
-Calculate the sum of items and save it as total.
+total: int <- Calculate the sum of items.
+?total
+/jaz steps
 /jaz vars
 /jaz exit
 ```
 
-Use `/jaz <task>` to run a task from regular chat, `/jaz vars` to see variable
-names and Rust types, and `/jaz clear` to reset the variables and history. Jaz
-state lives in the running Grok session. Evaluate a variable with `/jaz code`
-to inspect its value. File and terminal requests use the
+Use `/jaz <task>` to run a task from regular chat. In Jaz mode, enter `!` to
+switch between prompts and raw Rust. The latest prompt result is available as
+`jaz_last` in Rust and `?_` in the console. `/jaz clear` starts a fresh
+conversation and preserves the Rust namespace. `/jaz reset` clears both.
+
+`/jaz load` lists saved Jaz sessions for the workspace. `/jaz load <session-id>`
+shows the latest saved turn and binds a data snapshot as `prev`, `prev2`, and
+so on. Add a turn number to select another turn. Grok saves these traces in its
+session directory. Use `/jaz save off` to disable new Jaz trace records for the
+current session. The Rust namespace lives in the running process.
+
+File and terminal requests use the
 session's tool permissions. Press `Ctrl+C` to cancel the current turn. Cancelling
 during a Rust cell restarts its REPL on the next evaluation.
 

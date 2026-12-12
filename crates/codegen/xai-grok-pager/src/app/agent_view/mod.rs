@@ -845,6 +845,8 @@ pub struct AgentView {
     pub prompt_mode: PromptMode,
     /// Current special prompt input mode (Normal/Bash/Remember).
     pub prompt_input_mode: PromptInputMode,
+    /// The addressed session accepts Jaz input, including a literal leading bang.
+    pub(crate) jaz_active: bool,
     /// Multiline input mode: swap Enter (insert newline) and Shift+Enter (send).
     /// Toggled by `Ctrl+M` or `/multiline`. Not persisted across sessions.
     pub multiline_mode: bool,

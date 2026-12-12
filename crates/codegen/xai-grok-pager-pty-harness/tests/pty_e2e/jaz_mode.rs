@@ -19,6 +19,71 @@ async fn jaz_mode_in_tui() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored"]
+async fn jaz_console_captures_typed_results_and_keeps_scope_when_cleared() {
+    let content = ContentController::start().await.expect("start content");
+    let mut harness = spawn_tui(&content, "--no-leader");
+    start_session(&content, &mut harness);
+    submit(&mut harness, "/jaz");
+    wait(&mut harness, "Jaz mode active");
+
+    let capture = expect_jaz_step(
+        &content,
+        "capture a typed Rust value",
+        "JAZ_CAPTURE_LEAP_YEAR_DAYS",
+        "finish(366);",
+        false,
+    );
+    submit(&mut harness, "days: int <- JAZ_CAPTURE_LEAP_YEAR_DAYS");
+    wait(&mut harness, "Jaz result stored in");
+    assert_step(&capture);
+    submit(&mut harness, "?_");
+    wait(&mut harness, "Jaz last result");
+    submit(&mut harness, "?days");
+    wait(&mut harness, "Jaz code result");
+    submit(&mut harness, "/jaz steps");
+    wait(&mut harness, "Jaz steps");
+    assert!(harness.full_text().contains("Out [1]"));
+
+    let session_id = std::fs::read_dir(content.sandbox().grok_home().join("sessions"))
+        .expect("list Grok session buckets")
+        .filter_map(Result::ok)
+        .filter_map(|bucket| std::fs::read_dir(bucket.path()).ok())
+        .flatten()
+        .filter_map(Result::ok)
+        .find(|entry| entry.path().join("jaz-turns.jsonl").is_file())
+        .expect("Jaz turn saved alongside the Grok session")
+        .file_name();
+    submit(&mut harness, "/jaz load");
+    wait(&mut harness, "Saved Jaz sessions");
+    submit(
+        &mut harness,
+        &format!("/jaz load {} 1", session_id.to_string_lossy()),
+    );
+    wait(&mut harness, "Snapshot available as");
+    submit(&mut harness, "/jaz vars");
+    wait(&mut harness, "Jaz variables");
+    assert!(harness.full_text().contains(r#""prev":"#));
+
+    submit(&mut harness, "/jaz clear");
+    wait(&mut harness, "Rust variables are still available");
+    submit(&mut harness, "!");
+    wait(&mut harness, "Jaz Rust input mode");
+    submit(
+        &mut harness,
+        r#"println!("JAZ_SCOPE_{}", days + jaz_last);"#,
+    );
+    wait(&mut harness, "JAZ_SCOPE_732");
+    submit(&mut harness, "!");
+    wait(&mut harness, "Jaz prompt input mode");
+
+    submit(&mut harness, "/jaz reset");
+    wait(&mut harness, "Jaz variables and history cleared");
+    submit(&mut harness, "?_");
+    wait(&mut harness, "Jaz has no previous task result");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored"]
 async fn jaz_mode_with_default_leader_in_tui() {
     let content = ContentController::start().await.expect("start content");
     let mut harness = spawn_tui(&content, "--leader");
@@ -32,7 +97,7 @@ async fn jaz_mode_with_default_leader_in_tui() {
             .any(|entry| {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                (name.starts_with("leader-desktop-jaz3") || name.starts_with("leader-jaz3"))
+                (name.starts_with("leader-desktop-jaz4") || name.starts_with("leader-jaz4"))
                     && name.ends_with(endpoint_evidence)
             }),
         "TUI did not use the Jaz-enabled leader's default endpoint"

@@ -1,27 +1,50 @@
 //! Connect the Jaz REPL to the active Grok model and permissioned tools.
 
-use std::cell::Cell;
+#[path = "jaz/archive.rs"]
+mod archive;
+#[path = "jaz/trace.rs"]
+mod trace;
+
+use std::cell::{Cell, RefCell};
 
 use serde_json::Value;
 use tokio::sync::{Mutex, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
-use xai_grok_jaz::{Evaluation, Event, Host, Message, Role, Session, ToolSpec};
+use xai_grok_jaz::{Evaluation, Event, Host, Message, Role, Session, ToolSpec, ValueType};
 use xai_grok_tools::types::tool::ToolKind;
 
 use super::*;
+use trace::Trace;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum JazMode {
+    #[default]
+    Inactive,
+    Prompt,
+    Rust,
+}
 
 #[derive(Default)]
 pub(crate) struct JazState {
-    active: Cell<bool>,
+    mode: Cell<JazMode>,
     session: Mutex<Session>,
+    trace: RefCell<Trace>,
+    skip_save: Cell<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum JazCommand<'a> {
     Open,
     Exit,
+    RustMode,
+    PromptMode,
     Variables,
     Clear,
+    Reset,
+    Steps,
+    Load(&'a str),
+    Save(bool),
+    Inspect(&'a str),
     Help,
     Code(&'a str),
     Prompt(&'a str),
@@ -32,16 +55,95 @@ impl<'a> JazCommand<'a> {
         match input.trim() {
             "" => Self::Open,
             "exit" => Self::Exit,
+            "rust" => Self::RustMode,
+            "prompt" => Self::PromptMode,
             "vars" => Self::Variables,
             "clear" => Self::Clear,
+            "reset" => Self::Reset,
+            "steps" => Self::Steps,
+            "load" => Self::Load(""),
+            "save on" => Self::Save(true),
+            "save off" => Self::Save(false),
             "help" | "code" => Self::Help,
+            input if input.starts_with('?') => Self::Inspect(input[1..].trim()),
             input => match input.split_once(char::is_whitespace) {
                 Some(("code", code)) => Self::Code(code.trim_start()),
+                Some(("load", id)) => Self::Load(id.trim()),
                 _ => Self::Prompt(input),
             },
         }
     }
 }
+
+#[derive(Debug, PartialEq, Eq)]
+struct PromptCapture<'a> {
+    task: &'a str,
+    name: Option<&'a str>,
+    expected: ValueType,
+}
+
+impl<'a> PromptCapture<'a> {
+    fn parse(input: &'a str) -> Result<Self, String> {
+        let task_only = Self {
+            task: input,
+            name: None,
+            expected: ValueType::Any,
+        };
+        let Some((binding, task)) = input.split_once("<-") else {
+            return Ok(task_only);
+        };
+        let (name, ty) = binding.split_once(':').unwrap_or((binding, "any"));
+        let name = name.trim();
+        if !rust_identifier(name) {
+            return Ok(task_only);
+        }
+        let expected = match ty.trim() {
+            "any" => ValueType::Any,
+            "bool" => ValueType::Boolean,
+            "int" => ValueType::Integer,
+            "float" | "f64" | "number" => ValueType::Number,
+            "str" | "String" => ValueType::String,
+            "list" | "Vec" | "array" => ValueType::Array,
+            "dict" | "BTreeMap" | "object" => ValueType::Object,
+            "()" | "null" => ValueType::Null,
+            other => {
+                return Err(format!(
+                    "Unsupported Jaz result type `{other}`. Use `/jaz help` for supported types."
+                ));
+            }
+        };
+        let task = task.trim();
+        if task.is_empty() {
+            return Err("Add a task after `<-`.".into());
+        }
+        Ok(Self {
+            task,
+            name: Some(name),
+            expected,
+        })
+    }
+}
+
+fn rust_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+const JAZ_HELP: &str = "**Jaz commands**\n\n\
+Send a task, or enter `name: type <- task` to capture a typed result. Types are \
+`any`, `bool`, `int`, `number`, `String`, `Vec`, `BTreeMap`, and `()`.\n\n\
+- `!` switches between prompt and Rust input. You can also use `/jaz rust` and `/jaz prompt`.\n\
+- `?name` inspects a Rust variable. `?_` shows the latest task result, available as `jaz_last` in Rust.\n\
+- `/jaz code <Rust>` runs a Rust cell. `/jaz vars` lists variables and types.\n\
+- `/jaz steps` shows the last turn's cells and observations.\n\
+- `/jaz load [session-id [turn]]` lists or opens saved Jaz turns.\n\
+- `/jaz save on|off` controls saving future Jaz turns in this session.\n\
+- `/jaz clear` starts a fresh conversation and keeps live Rust variables.\n\
+- `/jaz reset` clears the conversation, variables, and last turn.\n\
+- `/jaz exit` returns to Grok.";
 
 type HostReply<T> = oneshot::Sender<Result<T, String>>;
 
@@ -102,20 +204,35 @@ impl SessionActor {
     }
 
     pub(super) fn jaz_mode_active(&self) -> bool {
-        self.jaz.active.get()
+        self.jaz.mode.get() != JazMode::Inactive
     }
 
     pub(super) async fn execute_jaz_command(&self, input: &str) -> PromptTurnResult {
-        let reply = match JazCommand::parse(input) {
+        self.execute_jaz(JazCommand::parse(input)).await
+    }
+
+    async fn execute_jaz(&self, command: JazCommand<'_>) -> PromptTurnResult {
+        let reply = match command {
             JazCommand::Open => {
-                self.jaz.active.set(true);
-                "**Jaz mode active**\n\nSend a task, use `/jaz code <Rust>` to evaluate code, \
-                 `/jaz vars` to inspect variables, or `/jaz exit` to return to Grok."
-                    .to_owned()
+                return self.set_jaz_mode(
+                    JazMode::Prompt,
+                    "**Jaz mode active**\n\nSend a task, use `!` to switch to Rust, or type `/jaz help`.",
+                ).await;
             }
             JazCommand::Exit => {
-                self.jaz.active.set(false);
-                "**Jaz mode closed**".to_owned()
+                return self
+                    .set_jaz_mode(JazMode::Inactive, "**Jaz mode closed**")
+                    .await;
+            }
+            JazCommand::RustMode => {
+                return self
+                    .set_jaz_mode(JazMode::Rust, "**Jaz Rust input mode**")
+                    .await;
+            }
+            JazCommand::PromptMode => {
+                return self
+                    .set_jaz_mode(JazMode::Prompt, "**Jaz prompt input mode**")
+                    .await;
             }
             JazCommand::Variables => {
                 let session = self.jaz.session.lock().await;
@@ -123,13 +240,153 @@ impl SessionActor {
                 format!("**Jaz variables**\n\n{}", render_value(&variables))
             }
             JazCommand::Clear => {
+                self.jaz.session.lock().await.clear_history();
+                "Jaz conversation cleared. Rust variables are still available.".to_owned()
+            }
+            JazCommand::Reset => {
                 self.jaz.session.lock().await.clear();
+                self.jaz.trace.borrow_mut().reset();
                 "Jaz variables and history cleared.".to_owned()
             }
-            JazCommand::Help => "Usage: `/jaz [task | code <Rust> | vars | clear | exit]`".into(),
+            JazCommand::Steps => self.jaz.trace.borrow().last_steps(),
+            JazCommand::Load(input) => self.jaz_load(input).await,
+            JazCommand::Save(enabled) => {
+                self.jaz.skip_save.set(!enabled);
+                if enabled {
+                    "Jaz will save subsequent turns in this Grok session.".into()
+                } else {
+                    "Jaz step archives are disabled for subsequent turns in this session.".into()
+                }
+            }
+            JazCommand::Inspect("_") => self.jaz.session.lock().await.last_result().map_or_else(
+                || "Jaz has no previous task result.".into(),
+                |value| format!("**Jaz last result**\n\n{}", render_value(value)),
+            ),
+            JazCommand::Inspect(name) => {
+                if rust_identifier(name)
+                    && self.jaz.session.lock().await.variables().contains_key(name)
+                {
+                    return self.run_jaz(JazCommand::Inspect(name)).await;
+                }
+                "No such Jaz variable. Use `/jaz vars` to see the available names.".into()
+            }
+            JazCommand::Help => JAZ_HELP.into(),
             command => return self.run_jaz(command).await,
         };
         self.send_host_turn_slash_command_output(&reply).await;
+        ok_end_turn(0, None)
+    }
+
+    async fn jaz_load(&self, input: &str) -> String {
+        use crate::session::persistence::{
+            find_persisted_session_dir_by_id_result, list_summaries,
+        };
+
+        if input.is_empty() {
+            let summaries = match list_summaries(Some(&self.session_info.cwd)).await {
+                Ok(summaries) => summaries,
+                Err(error) => return format!("Could not list saved Jaz sessions: {error}"),
+            };
+            let found = tokio::task::spawn_blocking(move || {
+                summaries
+                    .into_iter()
+                    .filter(|summary| {
+                        archive::has_turns(&crate::session::persistence::session_dir(&summary.info))
+                            .unwrap_or(false)
+                    })
+                    .take(12)
+                    .map(|summary| summary.info.id.0.to_string())
+                    .collect::<Vec<_>>()
+            })
+            .await;
+            return match found {
+                Ok(ids) if ids.is_empty() => "No saved Jaz turns in this workspace.".into(),
+                Ok(ids) => format!(
+                    "**Saved Jaz sessions**\n\nUse `/jaz load <session-id>` to open a session.\n\n{}",
+                    code_preview(&ids.join("\n")),
+                ),
+                Err(error) => format!("Could not list saved Jaz sessions: {error}"),
+            };
+        }
+
+        let mut words = input.split_whitespace();
+        let Some(id) = words.next() else {
+            return "Usage: `/jaz load [session-id [turn]]`.".into();
+        };
+        let turn = match words.next().map(str::parse::<usize>).transpose() {
+            Ok(turn) if turn != Some(0) && words.next().is_none() => turn,
+            _ => return "Use a positive turn number after the session ID.".into(),
+        };
+        if id.len() > 128
+            || !id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        {
+            return "Use a session ID from `/jaz load`.".into();
+        }
+        let id = id.to_owned();
+        let loaded = tokio::task::spawn_blocking(move || {
+            find_persisted_session_dir_by_id_result(&id)?
+                .map(|directory| archive::load(&directory))
+                .transpose()
+        })
+        .await;
+        match loaded {
+            Ok(Ok(Some(archive))) if archive.turn_count() > 0 => {
+                let count = archive.turn_count();
+                let Some(steps) = archive.steps_markdown(turn) else {
+                    return format!("Choose a turn from 1 through {count} in the loaded archive.");
+                };
+                let shown = turn.unwrap_or(count);
+                let range = if archive.truncated() {
+                    "recent saved turns"
+                } else {
+                    "saved turns"
+                };
+                let binding = match self.bind_saved_jaz_turn(&archive.binding(turn)).await {
+                    Ok(name) => format!("Snapshot available as `{name}`."),
+                    Err(error) => format!("Could not bind the snapshot: {error}"),
+                };
+                format!("**Jaz archive** · turn {shown} of {count} {range}\n\n{binding}\n\n{steps}")
+            }
+            Ok(Ok(_)) => "No saved Jaz turns for that session.".into(),
+            Ok(Err(error)) => format!("Could not load Jaz archive: {error}"),
+            Err(error) => format!("Could not load Jaz archive: {error}"),
+        }
+    }
+
+    async fn bind_saved_jaz_turn(&self, value: &Value) -> Result<String, String> {
+        let mut session = self.jaz.session.lock().await;
+        // Evcxr reports at most 128 names. Try only names within that capacity.
+        let name = std::iter::once("prev".to_owned())
+            .chain((2..=128).map(|index| format!("prev{index}")))
+            .find(|name| !session.variables().contains_key(name))
+            .ok_or("Every Jaz snapshot variable name is already in use.")?;
+        let (requests, _) = mpsc::unbounded_channel();
+        let host = Arc::new(GrokJazHost {
+            requests,
+            tools: Vec::new(),
+        });
+        session
+            .bind_data(&name, value, host, CancellationToken::new())
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(name)
+    }
+
+    async fn set_jaz_mode(&self, mode: JazMode, message: &str) -> PromptTurnResult {
+        self.jaz.mode.set(mode);
+        let mut meta = serde_json::Map::new();
+        meta.insert(
+            crate::session::storage::HOST_TURN_META_KEY.into(),
+            Value::Bool(true),
+        );
+        meta.insert(
+            "grokJazActive".into(),
+            Value::Bool(mode != JazMode::Inactive),
+        );
+        self.send_slash_command_output_with_meta(message, Some(meta))
+            .await;
         ok_end_turn(0, None)
     }
 
@@ -151,15 +408,55 @@ impl SessionActor {
             }
         }
         let text = lines.join("\n");
-        self.run_jaz(JazCommand::Prompt(&text)).await
+        let mut mode = self.jaz.mode.get();
+        let mut input = text.as_str();
+        if let Some(after_toggle) = text.trim_start().strip_prefix('!') {
+            mode = match mode {
+                JazMode::Rust => JazMode::Prompt,
+                _ => JazMode::Rust,
+            };
+            self.jaz.mode.set(mode);
+            self.send_host_turn_slash_command_output(match mode {
+                JazMode::Rust => "**Jaz Rust input mode**",
+                _ => "**Jaz prompt input mode**",
+            })
+            .await;
+            input = after_toggle.trim_start();
+            if input.is_empty() {
+                return ok_end_turn(0, None);
+            }
+        }
+        let command = if let Some(name) = input.trim().strip_prefix('?') {
+            JazCommand::Inspect(name.trim())
+        } else if mode == JazMode::Rust {
+            JazCommand::Code(input)
+        } else {
+            JazCommand::Prompt(input)
+        };
+        self.execute_jaz(command).await
     }
 
     async fn run_jaz(&self, command: JazCommand<'_>) -> PromptTurnResult {
-        let manual = matches!(command, JazCommand::Code(_));
+        let inspect = matches!(command, JazCommand::Inspect(_));
+        let manual = !matches!(command, JazCommand::Prompt(_));
         let intent = match command {
-            JazCommand::Code(text) | JazCommand::Prompt(text) => text,
+            JazCommand::Code(text) | JazCommand::Prompt(text) | JazCommand::Inspect(text) => text,
             _ => unreachable!("Jaz control commands are routed before evaluation"),
         };
+        let capture = if manual {
+            None
+        } else {
+            match PromptCapture::parse(intent) {
+                Ok(capture) => Some(capture),
+                Err(error) => {
+                    self.send_host_turn_slash_command_output(&error).await;
+                    return ok_end_turn(0, None);
+                }
+            }
+        };
+        if !inspect {
+            self.jaz.trace.borrow_mut().begin(intent, manual);
+        }
         let bridge = self.tool_bridge_handle();
         let tools = bridge
             .tool_definitions_builtins_only()
@@ -182,10 +479,26 @@ impl SessionActor {
         let run = async {
             match command {
                 JazCommand::Code(code) => session.eval(code, host, cancel).await.map(render_eval),
-                JazCommand::Prompt(task) => session
-                    .prompt(task, host, cancel)
-                    .await
-                    .map(|value| format!("**Jaz result**\n\n{}", render_value(&value))),
+                JazCommand::Inspect(name) => {
+                    // Borrow the value so the variable's ownership stays with the session.
+                    session
+                        .eval(&format!("&{name}"), host, cancel)
+                        .await
+                        .map(render_eval)
+                }
+                JazCommand::Prompt(_) => {
+                    let capture = capture.as_ref().expect("prompt capture was parsed");
+                    session
+                        .prompt_capture(capture.task, capture.expected, capture.name, host, cancel)
+                        .await
+                        .map(|value| match capture.name {
+                            Some(name) => format!(
+                                "**Jaz result stored in `{name}`**\n\n{}",
+                                render_value(&value)
+                            ),
+                            None => format!("**Jaz result**\n\n{}", render_value(&value)),
+                        })
+                }
                 _ => unreachable!("Jaz control commands are routed before evaluation"),
             }
         };
@@ -205,7 +518,10 @@ impl SessionActor {
                                 self.execute_jaz_tool(&name, arguments, model, intent).await;
                             let _ = reply.send(result);
                         }
-                        Request::Event(event) => self.render_jaz_event(event, manual).await,
+                        Request::Event(event) if !inspect => {
+                            self.render_jaz_event(event, manual).await
+                        }
+                        Request::Event(_) => {}
                     }
                 }
             };
@@ -216,13 +532,49 @@ impl SessionActor {
                 () = service => run.await,
             }
         };
-        while let Ok(Request::Event(event)) = pending.try_recv() {
-            self.render_jaz_event(event, manual).await;
+        if !inspect {
+            while let Ok(Request::Event(event)) = pending.try_recv() {
+                self.render_jaz_event(event, manual).await;
+            }
         }
-        let response = result.unwrap_or_else(|error| format!("**Jaz error**\n\n{error}"));
+        let response = match result {
+            Ok(response) => {
+                if !inspect {
+                    self.jaz.trace.borrow_mut().finish(Ok(&response));
+                }
+                response
+            }
+            Err(error) => {
+                let error = error.to_string();
+                if !inspect {
+                    self.jaz.trace.borrow_mut().finish(Err(&error));
+                }
+                format!("**Jaz error**\n\n{error}")
+            }
+        };
+        if !inspect && !self.jaz.skip_save.get() {
+            self.save_jaz_turn().await;
+        }
         self.send_host_turn_slash_command_output(&format!("\n\n{response}"))
             .await;
         ok_end_turn(0, None)
+    }
+
+    async fn save_jaz_turn(&self) {
+        let Some(turn) = self.jaz.trace.borrow().last().cloned() else {
+            return;
+        };
+        let info = self.session_info.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            let directory = crate::session::persistence::ensure_owner_only_session_dir(&info)?;
+            archive::append(&directory, &turn)
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::warn!(%error, "could not save Jaz turn"),
+            Err(error) => tracing::warn!(%error, "Jaz archive task failed"),
+        }
     }
 
     async fn complete_jaz(
@@ -289,6 +641,7 @@ impl SessionActor {
     }
 
     async fn render_jaz_event(&self, event: Event, manual: bool) {
+        self.jaz.trace.borrow_mut().observe(&event);
         let message = match event {
             Event::ReplRestarted { depth: 0 } => {
                 "\n\n_Jaz restarted the Rust REPL after an interrupted cell. The variables were cleared._\n"

@@ -475,6 +475,7 @@ async fn client_registration_flow() {
             assert!(capabilities.control_v1);
             assert!(capabilities.jaz_v2);
             assert!(capabilities.jaz_bundled_rust_src);
+            assert!(capabilities.jaz_console_v1);
             assert_eq!(
                 capabilities.runtime_cpu_profile,
                 CpuProfileManager::new().runtime_cpu_profile()

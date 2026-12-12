@@ -7,6 +7,9 @@ use super::*;
 use crate::eval::{Callback, HostRequest};
 use crate::runtime::{Evaluator, StartedRepl};
 
+const CHILD_INPUTS: &str = r#"{"seed":21,"names":["Ada"],"tool":"kept in JSON","bad-key":true}"#;
+const DELEGATE: &str = r##"let answer = invoke("Solve it", r#"{"seed":21,"names":["Ada"],"tool":"kept in JSON","bad-key":true}"#); finish_json(&answer);"##;
+
 #[derive(Default)]
 struct MockHost {
     code: Mutex<VecDeque<&'static str>>,
@@ -98,24 +101,35 @@ impl Evaluator for MockRepl {
             "finish(42);" => {
                 callback.request(HostRequest::Finish(json!(42))).await?;
             }
+            "let jaz_last: i64 = 42_i64;\nlet answer: i64 = jaz_last.clone();" => {
+                self.variables.insert("jaz_last".into(), json!("i64"));
+                self.variables.insert("answer".into(), json!("i64"));
+            }
+            "let jaz_last: i64 = 42_i64;" => {
+                self.variables.insert("jaz_last".into(), json!("i64"));
+            }
             "finish(\"wrong type\");" => {
                 callback
                     .request(HostRequest::Finish(json!("wrong type")))
                     .await?;
             }
             "let =;" => return Err(Error::Evaluation("expected identifier".into())),
-            r##"let answer = invoke("Solve it", r#"{"seed":21}"#); finish_json(&answer);"## => {
+            DELEGATE => {
                 let answer = callback
                     .request(HostRequest::Invoke {
                         task: "Solve it".into(),
-                        inputs: json!({"seed": 21}),
+                        inputs: serde_json::from_str(CHILD_INPUTS).unwrap(),
                     })
                     .await?;
                 self.variables.insert("answer".into(), json!("String"));
                 callback.request(HostRequest::Finish(answer)).await?;
             }
-            "let child_only = 5; finish(42);" => {
+            "let child_only = 5; finish(seed * 2);" => {
                 assert!(self.variables.contains_key("inputs_json"));
+                assert_eq!(self.variables.get("seed"), Some(&json!("i64")));
+                assert_eq!(self.variables.get("names"), Some(&json!("Vec<JazValue>")));
+                assert!(!self.variables.contains_key("tool"));
+                assert!(!self.variables.contains_key("bad-key"));
                 self.variables.insert("child_only".into(), json!("i32"));
                 callback.request(HostRequest::Finish(json!(42))).await?;
             }
@@ -138,7 +152,18 @@ impl Evaluator for MockRepl {
             }
             "loop {}" => std::future::pending::<()>().await,
             source if source.starts_with("let inputs_json = ") => {
+                assert!(source.lines().any(|line| line == "let seed = 21_i64;"));
+                assert!(source.lines().any(|line| line
+                    == "let names = Vec::<JazValue>::from([JazValue::Text(\"Ada\".to_owned())]);"));
+                assert!(!source.lines().any(|line| line.starts_with("let tool =")));
+                assert!(!source.lines().any(|line| line.starts_with("let bad-key =")));
                 self.variables.insert("inputs_json".into(), json!("&str"));
+                self.variables.insert("seed".into(), json!("i64"));
+                self.variables
+                    .insert("names".into(), json!("Vec<JazValue>"));
+            }
+            "let prev = \"saved transcript\".to_owned();" => {
+                self.variables.insert("prev".into(), json!("String"));
             }
             source => panic!("unexpected simulated Evcxr cell {source:?}"),
         }
@@ -250,11 +275,47 @@ async fn repairs_syntax_and_wrong_return_type_before_finishing() {
 }
 
 #[tokio::test]
+async fn captures_typed_results_and_preserves_them_when_the_conversation_is_cleared() {
+    let host = MockHost::new(["finish(\"wrong type\");", "finish(42);"]);
+    let mut session = test_session();
+    assert!(
+        session
+            .prompt_capture(
+                "Capture the answer",
+                ValueType::Integer,
+                Some("x; run()"),
+                host.clone(),
+                CancellationToken::new(),
+            )
+            .await
+            .is_err()
+    );
+    assert!(host.messages.lock().unwrap().is_empty());
+    assert_eq!(
+        session
+            .prompt_capture(
+                "Capture the answer",
+                ValueType::Integer,
+                Some("answer"),
+                host,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap(),
+        json!(42)
+    );
+    session.clear_history();
+    assert_eq!(session.last_result(), Some(&json!(42)));
+    assert_eq!(session.variables().get("jaz_last"), Some(&json!("i64")));
+    assert_eq!(session.variables().get("answer"), Some(&json!("i64")));
+    session.clear();
+    assert_eq!(session.last_result(), None);
+    assert!(session.variables().is_empty());
+}
+
+#[tokio::test]
 async fn nested_invocation_uses_isolated_variables_and_shares_the_model_budget() {
-    let replies = [
-        r##"let answer = invoke("Solve it", r#"{"seed":21}"#); finish_json(&answer);"##,
-        "let child_only = 5; finish(42);",
-    ];
+    let replies = [DELEGATE, "let child_only = 5; finish(seed * 2);"];
     let host = MockHost::new(replies);
     let mut session = test_session();
     assert_eq!(
@@ -265,7 +326,19 @@ async fn nested_invocation_uses_isolated_variables_and_shares_the_model_budget()
         42
     );
     assert!(!session.variables().contains_key("child_only"));
+    assert!(!session.variables().contains_key("seed"));
     assert_eq!(session.variables().get("answer"), Some(&json!("String")));
+    {
+        let calls = host.messages.lock().unwrap();
+        let child: Value = serde_json::from_str(&calls[1].last().unwrap().content).unwrap();
+        assert_eq!(child["task"], "Solve it");
+        assert_eq!(
+            child["inputs"],
+            serde_json::from_str::<Value>(CHILD_INPUTS).unwrap()
+        );
+        assert_eq!(child["variables"]["seed"], "i64");
+        assert_eq!(child["variables"]["names"], "Vec<JazValue>");
+    }
     assert!(
         host.events
             .lock()
@@ -286,6 +359,52 @@ async fn nested_invocation_uses_isolated_variables_and_shares_the_model_budget()
         Error::ModelBudget
     );
     assert_eq!(host.messages.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn binding_host_data_preserves_last_result_and_model_history() {
+    let host = MockHost::new(["finish(42);", "finish(42);"]);
+    let mut session = test_session();
+    session
+        .prompt_capture(
+            "Get an answer",
+            ValueType::Integer,
+            None,
+            host.clone(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let data = json!("saved transcript");
+    let error = session
+        .bind_data("jaz_last", &data, host.clone(), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("reserved"));
+    session
+        .bind_data("prev", &data, host.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(session.last_result(), Some(&json!(42)));
+    assert_eq!(session.variables().get("jaz_last"), Some(&json!("i64")));
+    assert_eq!(session.variables().get("prev"), Some(&json!("String")));
+    session
+        .prompt("Use prior context", host.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    let calls = host.messages.lock().unwrap();
+    assert!(
+        calls[1]
+            .last()
+            .unwrap()
+            .content
+            .contains(r#""prev":"String""#)
+    );
+    assert!(
+        !calls[1]
+            .iter()
+            .any(|message| message.content.contains("saved transcript"))
+    );
 }
 
 #[tokio::test]

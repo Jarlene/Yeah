@@ -4,6 +4,7 @@ mod eval;
 mod isolation;
 mod runtime;
 mod rust_toolchain;
+mod value_bindings;
 mod worker;
 
 pub use worker::entry as repl_worker_entry;
@@ -108,7 +109,7 @@ impl Default for Limits {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ValueType {
     #[default]
     Any,
@@ -183,6 +184,7 @@ struct State {
 /// Reusable conversation and namespace for one Grok Jaz session.
 pub struct Session {
     state: State,
+    last_result: Option<Value>,
     limits: Limits,
     start_repl: runtime::ReplFactory,
 }
@@ -191,6 +193,7 @@ impl Default for Session {
     fn default() -> Self {
         Self {
             state: State::default(),
+            last_result: None,
             limits: Limits::default(),
             start_repl: runtime::start_repl,
         }
@@ -209,12 +212,19 @@ impl Session {
         self.state.variables()
     }
 
+    /// The last successful prompt result, also available as `jaz_last` in
+    /// the Rust REPL after a successful console capture.
+    pub fn last_result(&self) -> Option<&Value> {
+        self.last_result.as_ref()
+    }
+
     pub fn clear_history(&mut self) {
         self.state.history.clear();
     }
 
     pub fn clear(&mut self) {
         self.state = State::default();
+        self.last_result = None;
     }
 
     pub async fn prompt(
@@ -236,8 +246,56 @@ impl Session {
         if task.len() > runtime::MAX_CELL_BYTES {
             return Err(Error::Limit("prompt size"));
         }
+        let result = runtime::Runner::new(host, cancel, self.limits, self.start_repl)
+            .prompt(&mut self.state, task, expected, 0, None)
+            .await?;
+        self.last_result = Some(result.clone());
+        Ok(result)
+    }
+
+    /// Run a console prompt and copy the successful result back into the
+    /// Rust namespace. An optional name offers a persistent named capture.
+    pub async fn prompt_capture(
+        &mut self,
+        task: &str,
+        expected: ValueType,
+        name: Option<&str>,
+        host: Arc<dyn Host>,
+        cancel: CancellationToken,
+    ) -> Result<Value, Error> {
+        if task.len() > runtime::MAX_CELL_BYTES {
+            return Err(Error::Limit("prompt size"));
+        }
+        if let Some(name) = name {
+            value_bindings::validate_name(name)?;
+        }
+        let runner = runtime::Runner::new(host, cancel, self.limits, self.start_repl);
+        let result = runner
+            .prompt(&mut self.state, task, expected, 0, None)
+            .await?;
+        let source = value_bindings::capture_source(&result, expected, name);
+        runner.eval_binding(&mut self.state, &source).await?;
+        self.last_result = Some(result.clone());
+        Ok(result)
+    }
+
+    /// Bind host-supplied JSON as typed Rust data without creating a turn
+    /// or replacing the latest prompt result.
+    pub async fn bind_data(
+        &mut self,
+        name: &str,
+        value: &Value,
+        host: Arc<dyn Host>,
+        cancel: CancellationToken,
+    ) -> Result<(), Error> {
+        value_bindings::validate_data_name(name)?;
+        runtime::check_value_size(value)?;
+        let source = value_bindings::data_source(value, name);
+        if source.len() > runtime::MAX_CELL_BYTES {
+            return Err(Error::Limit("data binding size"));
+        }
         runtime::Runner::new(host, cancel, self.limits, self.start_repl)
-            .prompt(&mut self.state, task, expected, 0)
+            .eval_binding(&mut self.state, &source)
             .await
     }
 

@@ -2299,6 +2299,7 @@ pub(super) fn make_mcp_initialized_notif_for(session_id: &str) -> acp::ExtNotifi
 }
 mod permissions;
 mod session_events;
+mod jaz;
 mod follow_ups;
 mod settings;
 mod announcements;
