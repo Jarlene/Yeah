@@ -145,6 +145,9 @@ fn reply_cancelled(req: WorkflowHostRequest) {
         R::SpawnAgent { reply, .. } => {
             let _ = reply.send(Err(HostError::Cancelled));
         }
+        R::ResolveWorkflow { reply, .. } => {
+            let _ = reply.send(Err(HostError::Cancelled));
+        }
         R::BudgetQuery { reply } => {
             let _ = reply.send(Err(HostError::Cancelled));
         }
@@ -265,6 +268,12 @@ impl HostService {
                     let result = svc.spawn_agent(opts).await;
                     let _ = reply.send(result);
                 });
+            }
+            WorkflowHostRequest::ResolveWorkflow { name, reply } => {
+                let result = super::registry::resolve_by_name(&name, Some(&self.params.cwd))
+                    .map(|resolved| resolved.script)
+                    .map_err(|error| HostError::Failed(error.to_string()));
+                let _ = reply.send(result);
             }
             WorkflowHostRequest::Phase { title, replayed } => {
                 if title.len() > WORKFLOW_MAX_PHASE_BYTES {
@@ -1030,6 +1039,60 @@ mod tests {
         assert_eq!(from(64, 8), 8);
         assert_eq!(from(64, 1), 2);
         assert_eq!(from(0, 64), 1);
+    }
+
+    #[tokio::test]
+    async fn pipeline_resolves_project_workflow_and_replays_its_source() {
+        let project = tempfile::tempdir().unwrap();
+        git2::Repository::init(project.path()).unwrap();
+        crate::agent::folder_trust::record_for_test(project.path(), true);
+        let workflows = project.path().join(".grok/workflows");
+        std::fs::create_dir_all(&workflows).unwrap();
+        let child = workflows.join("pipeline-increment-test.rhai");
+        std::fs::write(
+            &child,
+            r#"let meta = #{ name: "pipeline-increment-test", description: "Increment an item" };
+               complete(args.value + 1);"#,
+        )
+        .unwrap();
+
+        let (subagent_tx, _subagent_rx) = mpsc::unbounded_channel();
+        let (mut params, _persist_rx) = test_host_params(
+            "wf_pipeline_project",
+            2,
+            "wf-scratch-pipeline-project",
+            Arc::new(parking_lot::Mutex::new(WorkflowTracker::default())),
+            subagent_tx,
+        );
+        params.cwd = project.path().to_path_buf();
+        let cancel = params.cancel.clone();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (handle, _drained) = spawn_workflow_host_service(params, rx);
+        let journal_path = project.path().join("journal.jsonl");
+        let run = async |journal| {
+            let params = xai_workflow::WorkflowRunParams {
+                script: r#"complete(pipeline([1, 2], |previous, item, index|
+                    workflow("pipeline-increment-test", #{ value: previous + index })));"#
+                    .into(),
+                args: serde_json::Value::Null,
+                journal,
+                host_tx: tx.clone(),
+                cancel: cancel.clone(),
+                max_ops: xai_workflow::WorkflowRunParams::DEFAULT_MAX_OPS,
+            };
+            let outcome = tokio::task::spawn_blocking(move || xai_workflow::run_workflow(params))
+                .await
+                .unwrap();
+            assert!(matches!(
+                outcome,
+                xai_workflow::WorkflowOutcome::Completed { result } if result == serde_json::json!([2, 4])
+            ));
+        };
+        run(xai_workflow::Journal::new(Some(journal_path.clone()))).await;
+        std::fs::remove_file(child).unwrap();
+        run(xai_workflow::Journal::load(journal_path).unwrap()).await;
+        drop(tx);
+        handle.await.unwrap();
     }
 
     #[tokio::test]
