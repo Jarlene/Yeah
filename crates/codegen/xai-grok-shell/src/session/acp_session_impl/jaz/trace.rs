@@ -108,8 +108,10 @@ impl TraceTurn {
         Self {
             input: preview(&self.input),
             manual: self.manual,
-            steps: self.steps[self.steps.len().saturating_sub(step_limit)..]
+            steps: self
+                .steps
                 .iter()
+                .skip(self.steps.len().saturating_sub(step_limit))
                 .map(|step| Step {
                     depth: step.depth,
                     source: preview(&step.source),

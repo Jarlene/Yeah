@@ -129,7 +129,8 @@ pub(super) fn load(session_dir: &Path) -> io::Result<Archive> {
         });
     };
     truncated |= last_line_end + 1 != bytes.len();
-    let mut records = bytes[..=last_line_end].split(|byte| *byte == b'\n');
+    bytes.truncate(last_line_end + 1);
+    let mut records = bytes.split(|byte| *byte == b'\n');
     if skip_partial_first {
         records.next();
     }
