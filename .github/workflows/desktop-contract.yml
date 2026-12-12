@@ -3,7 +3,7 @@ name: desktop-contract
 on:
   pull_request:
     paths:
-      - "xai-grok-gui/**"
+      - "crates/codegen/xai-grok-gui/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/desktop-contract.yml"
@@ -29,7 +29,7 @@ jobs:
         run: cargo run -p xtask -- contract-check
       - name: Pinned vendor and no latest
         run: |
-          bash xai-grok-gui/scripts/desktop/vendor-sync.sh --check
+          bash crates/codegen/xai-grok-gui/scripts/desktop/vendor-sync.sh --check
           cargo run -p xtask -- no-latest
       - name: Breaking-change guard
         run: cargo run -p xtask -- breaking-change
@@ -39,6 +39,6 @@ jobs:
         with:
           name: desktop-contract-result
           path: |
-            xai-grok-gui/contracts/desktop/tool-contract.yaml
-            xai-grok-gui/crates/xai-desktop-core/src/registry_generated.rs
+            crates/codegen/xai-grok-gui/contracts/desktop/tool-contract.yaml
+            crates/codegen/xai-grok-gui/crates/xai-desktop-core/src/registry_generated.rs
           if-no-files-found: error

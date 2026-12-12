@@ -1,4 +1,4 @@
-#[path = "../../../../../../../xai-grok-gui/integration/scrollback.rs"]
+#[path = "../../../../../xai-grok-gui/integration/scrollback.rs"]
 mod desktop;
 mod edit;
 mod execute;

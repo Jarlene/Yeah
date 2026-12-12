@@ -507,6 +507,19 @@ pub(crate) fn acp_tool_update(
                 )]))
                 .raw_output(raw_output_json(output, rewriter)),
         )),
+        ToolOutput::Desktop(desktop) => Some(acp::ToolCallUpdate::new(
+            acp::ToolCallId::new(Arc::from(tool_call_id)),
+            acp::ToolCallUpdateFields::new()
+                .status(Some(if desktop.is_error() {
+                    acp::ToolCallStatus::Failed
+                } else {
+                    acp::ToolCallStatus::Completed
+                }))
+                .content(Some(vec![acp::ToolCallContent::from(
+                    acp::ContentBlock::Text(acp::TextContent::new(desktop.to_prompt_format())),
+                )]))
+                .raw_output(raw_output_json(output, rewriter)),
+        )),
         // Dual channel: prose for non-pager clients, typed `raw_output` for the pager.
         ToolOutput::ImageGen(_)
         | ToolOutput::ImageToVideo(_)
@@ -998,6 +1011,32 @@ mod tests {
         // ToolOutput::Text wraps TextOutput { text: String }, which serde can serialize with internal tagging
         // raw_output carries the JSON
         assert!(update.fields.raw_output.is_some());
+    }
+
+    #[test]
+    fn desktop_result_preserves_status_and_structured_error() {
+        let output = serde_json::from_value(serde_json::json!({
+            "type": "Desktop",
+            "exit_code": 1,
+            "envelope": {
+                "version": "2.7",
+                "command": "snapshot",
+                "ok": false,
+                "error": {"code": "PERM_DENIED"}
+            }
+        }))
+        .unwrap();
+        let update = acp_tool_update(&output, "call-desktop", None, None).unwrap();
+        assert_eq!(update.fields.status, Some(acp::ToolCallStatus::Failed));
+        let raw = update
+            .fields
+            .raw_output
+            .expect("structured desktop response");
+        assert_eq!(
+            raw.pointer("/envelope/error/code")
+                .and_then(serde_json::Value::as_str),
+            Some("PERM_DENIED"),
+        );
     }
 
     #[test]

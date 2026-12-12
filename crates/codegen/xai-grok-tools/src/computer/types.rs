@@ -342,6 +342,11 @@ pub struct BackgroundedForeground {
 /// xai-grok-tools, spawns processes) `AcpTerminalBackend` (in xai-grok-shell, calls ACP protocol)
 #[async_trait::async_trait]
 pub trait TerminalBackend: Send + Sync {
+    /// Whether this backend executes on the same host as the local tool registry.
+    fn runs_on_host(&self) -> bool {
+        false
+    }
+
     /// Run a command. Blocks until completion or timeout.
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, ComputerError>;
 

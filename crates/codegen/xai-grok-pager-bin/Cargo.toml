@@ -23,11 +23,13 @@ xai-grok-pager-minimal = { path = "../xai-grok-pager-minimal", default-features 
 
 # Agent runtime + leader/stdio/headless entry points.
 xai-grok-cloud-config = { workspace = true }
+xai-grok-gui = { path = "../xai-grok-gui" }
 xai-grok-login = { workspace = true }
 xai-grok-shell = { path = "../xai-grok-shell", default-features = false }
 xai-grok-update = { path = "../xai-grok-update", default-features = false }
 xai-grok-version = { workspace = true }
 xai-grok-telemetry = { workspace = true }
+xai-grok-tools = { workspace = true }
 xai-grok-workspace = { workspace = true }
 xai-crash-handler = { path = "../xai-crash-handler" }
 xai-acp-lib = { workspace = true }

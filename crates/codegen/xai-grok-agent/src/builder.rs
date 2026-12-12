@@ -771,6 +771,20 @@ impl AgentBuilder {
         );
         if self.prompt_audience == PromptAudience::Primary
             && is_parent_grok_build
+            && definition.inject_default_tools
+            && xai_grok_tools::desktop::available()
+            && self.terminal_backend.runs_on_host()
+            && !tool_config
+                .tools
+                .iter()
+                .any(|tool| tool.kind == Some(ToolKind::Desktop))
+        {
+            tool_config
+                .tools
+                .push((&xai_grok_tools::desktop::DesktopTool).into());
+        }
+        if self.prompt_audience == PromptAudience::Primary
+            && is_parent_grok_build
             && !tool_config
                 .tools
                 .iter()
@@ -1421,6 +1435,96 @@ mod tests {
     use super::*;
     use xai_grok_tools::types::definition::ToolDefinition;
     use xai_grok_tools::types::template_renderer::unresolved_template_markers;
+
+    #[tokio::test]
+    async fn desktop_registry_is_wired_into_local_grok_build() {
+        use xai_grok_tools::computer::local::LocalTerminalBackend;
+        use xai_grok_tools::desktop::{self, TOOL_NAME};
+        use xai_grok_tools::notification::ToolNotificationHandle;
+        use xai_grok_tools::registry::types::ToolRegistryBuilder;
+
+        const CHILD: &str = "XAI_TEST_DESKTOP_REGISTRY_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // The production registration is process-global. Keep it out of
+            // the other tests that assert the base registry's contents.
+            let mut command = tokio::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "builder::tests::desktop_registry_is_wired_into_local_grok_build",
+                ])
+                .env(CHILD, "1")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            let (child, _guard) = xai_tty_utils::global_process_scope()
+                .spawn(command)
+                .unwrap();
+            let output =
+                tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
+                    .await
+                    .expect("desktop registry test timed out")
+                    .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                output.status.success() && stdout.contains("1 passed"),
+                "{stdout}{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+
+        assert!(!ToolRegistryBuilder::new().has_tool_id("Desktop:computer_use"));
+        desktop::enable();
+        desktop::enable();
+        assert!(ToolRegistryBuilder::new().has_tool_id("Desktop:computer_use"));
+        let work = tempfile::tempdir().unwrap();
+        let mut definition = crate::config::AgentDefinition::default_grok_build();
+        definition.discover_skills = false;
+        definition.agents_md = false;
+        let backend = Arc::new(LocalTerminalBackend::new());
+        let builder = AgentBuilder::new(
+            work.path().to_path_buf(),
+            backend,
+            ToolNotificationHandle::noop(),
+        )
+        .from_definition(definition)
+        .with_subagents_enabled(false);
+        for non_interactive in [false, true] {
+            let agent = builder
+                .clone()
+                .with_is_non_interactive(non_interactive)
+                .build()
+                .await
+                .unwrap();
+            let definitions = agent.tool_definitions_builtins_only().await;
+            let tools = definitions
+                .iter()
+                .filter(|definition| definition.function.name == TOOL_NAME)
+                .collect::<Vec<_>>();
+            assert_eq!(tools.len(), 1);
+        }
+        let subagent = builder
+            .with_prompt_audience(PromptAudience::Subagent)
+            .build()
+            .await
+            .unwrap();
+        assert!(
+            subagent
+                .tool_definitions_builtins_only()
+                .await
+                .iter()
+                .all(|tool| tool.function.name != TOOL_NAME)
+        );
+        let workspace = crate::config::workspace_grok_build_toolset();
+        assert!(
+            workspace
+                .tools
+                .iter()
+                .all(|tool| tool.kind != Some(ToolKind::Desktop))
+        );
+    }
+
     #[derive(Debug)]
     struct TestMemoryV2Access {
         roots: [PathBuf; 2],

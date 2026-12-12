@@ -591,6 +591,7 @@ pub enum ToolOutput {
     AskUserQuestion(AskUserQuestionOutput),
     #[serde(alias = "SendAgentMessage")]
     SendSubagentMessage(SendSubagentMessageOutput),
+    Desktop(crate::desktop::DesktopOutput),
     Monitor(crate::implementations::grok_build::monitor::types::MonitorOutput),
     SchedulerCreate(crate::implementations::grok_build::scheduler::create::SchedulerCreateOutput),
     SchedulerDelete(crate::implementations::grok_build::scheduler::delete::SchedulerDeleteOutput),
@@ -619,6 +620,7 @@ impl ToolOutput {
     pub fn is_error(&self) -> bool {
         match self {
             ToolOutput::MCP(m) => m.is_error,
+            ToolOutput::Desktop(output) => output.is_error(),
             ToolOutput::Bash(b) => b.exit_code != 0,
             ToolOutput::SearchReplace(SearchReplaceOutput::EditsApplied(_)) => false,
             ToolOutput::SearchReplace(_) => true,
@@ -944,6 +946,7 @@ impl ToolOutput {
             ToolOutput::UpdateGoal(o) => o.summary.clone(),
             ToolOutput::Workflow(o) => o.message.clone(),
             ToolOutput::Dynamic(v) => serde_json::to_string_pretty(&v.value).unwrap_or_default(),
+            ToolOutput::Desktop(output) => output.to_prompt_format(),
             ToolOutput::Text(text) => text.text.clone(),
             ToolOutput::ImageGen(m) => m.prompt_text("Image generated"),
             ToolOutput::ImageToVideo(m) => m.prompt_text("Video generated"),
@@ -1165,6 +1168,13 @@ impl MCPOutput {
     }
 }
 impl xai_tool_runtime::ToolOutput for ToolOutput {
+    fn model_output(&self) -> Vec<xai_tool_runtime::ContentBlock> {
+        match self {
+            Self::Desktop(output) => xai_tool_runtime::ToolOutput::model_output(output),
+            _ => Vec::new(),
+        }
+    }
+
     fn chat_completion_output(&self) -> Option<xai_tool_runtime::ToolChatCompletionResponse> {
         match self {
             Self::Bash(bash) => xai_tool_runtime::ToolOutput::chat_completion_output(bash),

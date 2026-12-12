@@ -58,6 +58,7 @@ fn process_identity(command: Option<&Command>, is_interactive: bool) -> Option<P
         Some(Command::Login { .. }) => (Entrypoint::Cli, Interactivity::Interactive),
         Some(
             Command::Inspect { .. }
+            | Command::Desktop
             | Command::Doctor(_)
             | Command::Leader(_)
             | Command::Logout
@@ -98,6 +99,7 @@ fn command_needs_pre_sandbox_policy_heal(command: Option<&Command>) -> bool {
         | Some(Command::Worktree(_)) => true,
         Some(
             Command::Inspect { .. }
+            | Command::Desktop
             | Command::Doctor(_)
             | Command::Leader(_)
             | Command::Logout
@@ -2033,7 +2035,11 @@ fn dispatch_doctor_if_requested(args: &PagerArgs) -> bool {
     }
     true
 }
-fn main() {
+fn main() -> std::process::ExitCode {
+    if let Some(code) = xai_grok_gui::maybe_run_grok() {
+        return code;
+    }
+    xai_grok_tools::desktop::enable();
     xai_grok_version::set_full_version(env!("VERSION_WITH_COMMIT"));
     xai_grok_telemetry::startup::mark_process_start();
     if let Some(code) = xai_grok_pager::app::mermaid_worker::maybe_run_render_subprocess() {
@@ -2047,7 +2053,11 @@ fn main() {
     ));
     let args = PagerArgs::parse_cli();
     if dispatch_version_if_requested(&args) || dispatch_doctor_if_requested(&args) {
-        return;
+        return std::process::ExitCode::SUCCESS;
+    }
+    if matches!(args.command, Some(Command::Desktop)) {
+        eprintln!("Use 'grok desktop' before desktop command options.");
+        return std::process::ExitCode::from(2);
     }
     xai_grok_pager_minimal::install();
     #[cfg(all(feature = "test-seams", debug_assertions))]
@@ -2128,6 +2138,7 @@ fn main() {
         std::process::exit(1);
     }
     finalize_span_profile();
+    std::process::ExitCode::SUCCESS
 }
 #[tracing::instrument(level = "debug", skip_all)]
 async fn async_main(mut args: PagerArgs) -> Result<()> {
@@ -2248,8 +2259,8 @@ async fn async_main(mut args: PagerArgs) -> Result<()> {
                 )
                 .await;
             }
-            Command::Doctor(_) => {
-                unreachable!("doctor was consumed before runtime startup")
+            Command::Desktop | Command::Doctor(_) => {
+                unreachable!("early CLI command was consumed before runtime startup")
             }
             Command::Inspect { json } => {
                 let cwd = std::env::current_dir().unwrap_or_default();
