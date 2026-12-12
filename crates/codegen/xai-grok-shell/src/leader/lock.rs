@@ -9,6 +9,8 @@ pub use xai_grok_file_lock::{LockError, SLOT_DIR_ENV};
 use crate::util::grok_home::grok_home;
 
 const LEADER_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const DESKTOP_SOCKET_SUFFIX: &str = "-desktop";
+const JAZ_SOCKET_SUFFIX: &str = "-jaz1";
 
 /// Compute a short hash suffix from a WS URL for differentiating leader instances.
 /// Returns empty string for the default/production URL.
@@ -60,9 +62,13 @@ fn resolve_socket_path(
     native_desktop_tools: bool,
 ) -> PathBuf {
     override_socket.unwrap_or_else(|| {
-        let desktop = if native_desktop_tools { "-desktop" } else { "" };
+        let desktop = if native_desktop_tools {
+            DESKTOP_SOCKET_SUFFIX
+        } else {
+            ""
+        };
         let suffix = compute_ws_url_suffix(ws_url);
-        root.join(format!("leader{desktop}-jaz1{suffix}.sock"))
+        root.join(format!("leader{desktop}{JAZ_SOCKET_SUFFIX}{suffix}.sock"))
     })
 }
 
@@ -90,20 +96,32 @@ pub fn socket_path_for_ws_url(ws_url: &str) -> PathBuf {
 pub fn ws_url_suffix_from_paths(lock_path: &Path, socket_path: &Path) -> Option<String> {
     let lock_name = lock_path.file_name()?.to_str()?;
     let socket_name = socket_path.file_name()?.to_str()?;
-    let lock_suffix = lock_name
-        .strip_prefix("leader")?
-        .strip_suffix(".lock")?
-        .to_string();
-    let socket_suffix = socket_name
-        .strip_prefix("leader")?
-        .strip_suffix(".sock")?
-        .to_string();
-
-    if lock_suffix == socket_suffix {
-        Some(lock_suffix)
-    } else {
-        None
+    let lock_suffix = lock_name.strip_prefix("leader")?.strip_suffix(".lock")?;
+    let socket_suffix = socket_name.strip_prefix("leader")?.strip_suffix(".sock")?;
+    if lock_suffix != socket_suffix {
+        return None;
     }
+
+    // Leader discovery classifies an unreachable daemon from its files alone.
+    // Strip known runtime capabilities when what remains is a real relay suffix.
+    let relay = lock_suffix
+        .strip_prefix(DESKTOP_SOCKET_SUFFIX)
+        .unwrap_or(lock_suffix);
+    let relay = relay.strip_prefix(JAZ_SOCKET_SUFFIX).unwrap_or(relay);
+    let is_relay_hash = relay.strip_prefix('-').is_some_and(|hash| {
+        hash.len() == 8
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    Some(
+        if relay.is_empty() || is_relay_hash {
+            relay
+        } else {
+            lock_suffix
+        }
+        .to_owned(),
+    )
 }
 
 /// Lock manager for the leader process using OS-level file locking (flock). The lock file serves two purposes: Exclusive lock indicates who is the leader (or who is spawning)
@@ -336,7 +354,17 @@ mod tests {
         assert_ne!(socket, resolve_socket_path(None, root, relay, false));
         assert_eq!(
             ws_url_suffix_from_paths(&lock_path_for_socket(&socket), &socket),
-            Some(suffix)
+            Some(relay_suffix)
+        );
+        let production = root.join("leader-desktop-jaz1.sock");
+        assert_eq!(
+            ws_url_suffix_from_paths(&lock_path_for_socket(&production), &production),
+            Some(String::new())
+        );
+        let override_socket = root.join("leader-jaz1-for-testing.sock");
+        assert_eq!(
+            ws_url_suffix_from_paths(&lock_path_for_socket(&override_socket), &override_socket),
+            Some("-jaz1-for-testing".into())
         );
     }
 
