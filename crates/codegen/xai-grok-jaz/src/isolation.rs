@@ -8,15 +8,17 @@ const WORKER_ARG: &str = "--internal-jaz-repl";
 
 /// Launch the internal Evcxr worker with a sanitized environment. `scratch`
 /// must be a fresh private directory and `rust_sysroot` must come from the
-/// configured Rust toolchain, never from cell contents.
+/// configured Rust toolchain, never from cell contents. `rust_src` must be
+/// inside the scratch directory or the selected toolchain.
 pub(crate) fn isolated_command(
     executable: &Path,
     scratch: &Path,
     rust_sysroot: &Path,
+    rust_src: &Path,
 ) -> Result<Command, String> {
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (executable, scratch, rust_sysroot);
+        let _ = (executable, scratch, rust_sysroot, rust_src);
         Err(
             "Jaz requires an isolated Evcxr worker. This platform has no Jaz sandbox backend."
                 .into(),
@@ -27,13 +29,15 @@ pub(crate) fn isolated_command(
         let executable = canonical_path(executable, "Jaz worker executable")?;
         let scratch = canonical_path(scratch, "Jaz scratch directory")?;
         let rust_sysroot = canonical_path(rust_sysroot, "Rust sysroot")?;
+        let rust_src = canonical_path(rust_src, "Rust library sources")?;
         let rust_bin = rust_sysroot.join("bin");
-        let rust_src = rust_sysroot.join("lib/rustlib/src/rust/library");
         if !rust_bin.join("rustc").is_file() || !rust_bin.join("cargo").is_file() {
             return Err("The Jaz Rust toolchain must contain rustc and cargo.".into());
         }
-        if !rust_src.is_dir() {
-            return Err("Jaz requires the rust-src component in the active Rust toolchain.".into());
+        if !rust_src.starts_with(&scratch) && !rust_src.starts_with(&rust_sysroot) {
+            return Err(
+                "Jaz Rust sources must be inside the toolchain or its scratch directory.".into(),
+            );
         }
 
         let mut command = platform_command(&executable, &scratch, &rust_sysroot)?;
@@ -202,15 +206,21 @@ mod tests {
     #[test]
     fn refuses_relative_or_missing_native_worker_before_execution() {
         assert!(
-            isolated_command(Path::new("grok"), Path::new("/tmp"), Path::new("/rust"))
-                .unwrap_err()
-                .contains("absolute path")
+            isolated_command(
+                Path::new("grok"),
+                Path::new("/tmp"),
+                Path::new("/rust"),
+                Path::new("/rust/src")
+            )
+            .unwrap_err()
+            .contains("absolute path")
         );
         assert!(
             isolated_command(
                 Path::new("/no-such-jaz-worker"),
                 Path::new("/tmp"),
                 Path::new("/rust"),
+                Path::new("/rust/src"),
             )
             .unwrap_err()
             .contains("Could not resolve Jaz worker executable")
@@ -246,9 +256,14 @@ mod tests {
     #[test]
     fn refuses_platform_without_isolation() {
         assert!(
-            isolated_command(Path::new("grok"), Path::new("tmp"), Path::new("rust"))
-                .unwrap_err()
-                .contains("no Jaz sandbox backend")
+            isolated_command(
+                Path::new("grok"),
+                Path::new("tmp"),
+                Path::new("rust"),
+                Path::new("rust/src")
+            )
+            .unwrap_err()
+            .contains("no Jaz sandbox backend")
         );
     }
 }

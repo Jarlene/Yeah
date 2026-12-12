@@ -10,8 +10,10 @@ async-trait = { workspace = true }
 crossbeam-channel = "0.5"
 dunce = { workspace = true }
 evcxr = "=0.21.1"
+flate2 = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
+tar = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "process", "rt", "macros", "time"] }

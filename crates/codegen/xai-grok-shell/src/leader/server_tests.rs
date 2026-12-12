@@ -474,6 +474,7 @@ async fn client_registration_flow() {
             let capabilities = leader_capabilities.expect("leader capabilities metadata");
             assert!(capabilities.control_v1);
             assert!(capabilities.jaz_v2);
+            assert!(capabilities.jaz_bundled_rust_src);
             assert_eq!(
                 capabilities.runtime_cpu_profile,
                 CpuProfileManager::new().runtime_cpu_profile()

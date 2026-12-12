@@ -3,6 +3,7 @@
 mod eval;
 mod isolation;
 mod runtime;
+mod rust_toolchain;
 mod worker;
 
 pub use worker::entry as repl_worker_entry;

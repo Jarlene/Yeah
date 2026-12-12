@@ -1,17 +1,17 @@
 //! Parent-side transport for the isolated Evcxr worker.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use xai_tty_utils::{ProcessGroup, global_process_scope};
 
 use crate::isolation::isolated_command;
+use crate::rust_toolchain::RustToolchain;
 use crate::worker::{MAX_FRAME, ParentFrame, WorkerFrame, display_value};
 use crate::{Error, Evaluation};
 
@@ -38,13 +38,15 @@ pub(crate) struct Repl {
 impl Repl {
     pub(crate) async fn start() -> Result<Self, Error> {
         let executable = std::env::current_exe().map_err(worker_error)?;
-        let root = rust_sysroot().await?;
+        let toolchain = RustToolchain::discover().await?;
         let scratch = tempfile::Builder::new()
             .prefix("grok-jaz-")
             .tempdir()
             .map_err(worker_error)?;
+        let (scratch, rust_src) = toolchain.prepare_sources(scratch).await?;
         let mut command =
-            isolated_command(&executable, scratch.path(), &root).map_err(Error::Worker)?;
+            isolated_command(&executable, scratch.path(), &toolchain.sysroot, &rust_src)
+                .map_err(Error::Worker)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -162,75 +164,6 @@ impl Drop for Repl {
         let _ = self.group.kill();
         let _ = self.child.start_kill();
     }
-}
-
-async fn rust_sysroot() -> Result<PathBuf, Error> {
-    if let Some(path) = std::env::var_os("GROK_JAZ_RUST_SYSROOT") {
-        let path = PathBuf::from(path);
-        if !path.is_absolute() {
-            return Err(Error::Worker(
-                "GROK_JAZ_RUST_SYSROOT must be an absolute path".into(),
-            ));
-        }
-        return validate_sysroot(path);
-    }
-    let mut command = Command::new("rustc");
-    command.args(["--print", "sysroot"]).kill_on_drop(true);
-    let result = command.output().await.map_err(|error| {
-        Error::Worker(format!("Jaz needs a Rust toolchain with rust-src: {error}"))
-    })?;
-    if !result.status.success() {
-        return Err(Error::Worker(
-            "Rust did not report a sysroot for Jaz".into(),
-        ));
-    }
-    let path = String::from_utf8(result.stdout).map_err(worker_error)?;
-    let path = PathBuf::from(path.trim());
-    if !has_sources(&path)
-        && let Some(sibling) = installed_toolchain_with_sources(&path)
-    {
-        return validate_sysroot(sibling);
-    }
-    validate_sysroot(path)
-}
-
-fn validate_sysroot(path: PathBuf) -> Result<PathBuf, Error> {
-    if !path.is_absolute() || !has_sources(&path) {
-        return Err(Error::Worker(format!(
-            "Rust sources are missing at {}. Run `rustup component add rust-src` or select a toolchain with GROK_JAZ_RUST_SYSROOT.",
-            path.display()
-        )));
-    }
-    dunce::canonicalize(path).map_err(worker_error)
-}
-
-fn has_sources(path: &Path) -> bool {
-    path.join("lib/rustlib/src/rust/library/core/src/lib.rs")
-        .is_file()
-}
-
-fn installed_toolchain_with_sources(current: &Path) -> Option<PathBuf> {
-    // Rustup can pin the repository to a compiler without rust-src even when
-    // a compatible host toolchain already has the source component installed.
-    let root = current.parent()?;
-    if root.file_name()?.to_str()? != "toolchains" {
-        return None;
-    }
-    let arch = format!("-{}-", std::env::consts::ARCH);
-    let (_, platform) = current.file_name()?.to_str()?.split_once(&arch)?;
-    let host = format!("{arch}{platform}");
-    std::fs::read_dir(root)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.ends_with(&host))
-        })
-        .map(|entry| entry.path())
-        .filter(|path| has_sources(path))
-        .max()
 }
 
 fn worker_error(error: impl std::fmt::Display) -> Error {

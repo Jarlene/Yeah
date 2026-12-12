@@ -219,6 +219,7 @@ impl LeaderServerControlState {
             relaunch_v1: true,
             cursor_worker: cursor_worker::COMPILED_IN,
             jaz_v2: true,
+            jaz_bundled_rust_src: true,
         }
     }
 }

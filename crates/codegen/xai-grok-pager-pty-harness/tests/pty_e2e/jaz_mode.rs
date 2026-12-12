@@ -32,7 +32,7 @@ async fn jaz_mode_with_default_leader_in_tui() {
             .any(|entry| {
                 let name = entry.file_name();
                 let name = name.to_string_lossy();
-                (name.starts_with("leader-desktop-jaz2") || name.starts_with("leader-jaz2"))
+                (name.starts_with("leader-desktop-jaz3") || name.starts_with("leader-jaz3"))
                     && name.ends_with(endpoint_evidence)
             }),
         "TUI did not use the Jaz-enabled leader's default endpoint"

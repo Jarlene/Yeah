@@ -4,6 +4,16 @@ PART I — PER-PACKAGE ENTRIES
 ================================================================================
 
 --------------------------------------------------------------------------------
+Rust standard library sources 1.94.0 (rust-src)
+--------------------------------------------------------------------------------
+Source:  https://static.rust-lang.org/dist/2026-03-05/rust-src-1.94.0.tar.gz
+SHA-256: e88c44774104e1d476a49d9331c782574e360ded8fb3898c37d15864cb8e1f94
+License: MIT OR Apache-2.0, with additional component notices in the archive.
+
+The official, unmodified Rust release archive is embedded in the binary for Jaz.
+It includes the original COPYRIGHT, LICENSE-MIT, and LICENSE-APACHE files.
+
+--------------------------------------------------------------------------------
 addr2line 0.25.1
 --------------------------------------------------------------------------------
 Source:  https://github.com/gimli-rs/addr2line

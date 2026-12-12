@@ -250,6 +250,9 @@ pub struct LeaderCapabilities {
     /// Whether this build implements the Evcxr Jaz runtime.
     #[serde(default)]
     pub jaz_v2: bool,
+    /// Whether this leader embeds Rust library sources for Jaz.
+    #[serde(default)]
+    pub jaz_bundled_rust_src: bool,
 }
 
 /// Prefix of the `last_error` a `stopped_link_required` door reports: the worker crate's
@@ -835,6 +838,7 @@ mod tests {
                 relaunch_v1: true,
                 cursor_worker: true,
                 jaz_v2: true,
+                jaz_bundled_rust_src: true,
             }),
         };
 
@@ -855,6 +859,7 @@ mod tests {
                     relaunch_v1: true,
                     cursor_worker: true,
                     jaz_v2: true,
+                    jaz_bundled_rust_src: true,
                 }),
             } if profile_formats == vec![ProfileArtifactFormat::Svg]
         ));
@@ -870,6 +875,9 @@ mod tests {
             assert!(caps.control_v1);
             assert!(!caps.jaz_v2);
         }
+        let evcxr: LeaderCapabilities = serde_json::from_str(r#"{"jaz_v2":true}"#).unwrap();
+        assert!(evcxr.jaz_v2);
+        assert!(!evcxr.jaz_bundled_rust_src);
     }
 
     #[test]

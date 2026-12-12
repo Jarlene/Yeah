@@ -35,6 +35,7 @@ pub(crate) fn fake_caps(control_v1: bool, relaunch_v1: bool) -> LeaderCapabiliti
         relaunch_v1,
         cursor_worker: false,
         jaz_v2: true,
+        jaz_bundled_rust_src: true,
     }
 }
 /// Wire behavior of a [`spawn_fake_leader`] instance.

@@ -88,11 +88,12 @@ Enter `/jaz` in a Grok Build session to open Jaz. Prompts ask the current Grok m
 to write and run Rust in an isolated Evcxr REPL. The model sees each cell's output
 before writing the next cell, and you can use the same variables from `/jaz code`.
 
-Jaz needs a Rust toolchain with the `rust-src` component. Install the component
-with `rustup component add rust-src`, or set `GROK_JAZ_RUST_SYSROOT` to an absolute
-path for an installed toolchain that includes the Rust sources. Jaz runs under
-Seatbelt on macOS and requires Bubblewrap (`bwrap`) on Linux. See the
-[Evcxr REPL setup](https://github.com/evcxr/evcxr/blob/main/evcxr_repl/README.md).
+Grok Build embeds the standard-library sources for Rust 1.94.0. Install the
+compiler and Cargo with `rustup toolchain install 1.94.0 --profile minimal`.
+Jaz uses the embedded sources when that compiler has no `rust-src` component.
+To use another compiler, install its own `rust-src` component and optionally
+set `GROK_JAZ_RUST_SYSROOT` to the absolute path of that toolchain.
+Jaz runs under Seatbelt on macOS and requires Bubblewrap (`bwrap`) on Linux.
 
 ```text
 /jaz
