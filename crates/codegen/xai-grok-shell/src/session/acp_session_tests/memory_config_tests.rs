@@ -378,6 +378,7 @@ pub(super) async fn create_test_actor_with_memory(
         next_title_refresh_idx: std::cell::Cell::new(0),
         turn_summary_enabled: false,
         title_refresh_enabled: false,
+        jaz: Default::default(),
         session_turn_active: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         streaming_turn_capture: parking_lot::Mutex::new(StreamingTurnCapture::default()),
         stream_apply_span: parking_lot::Mutex::new(None),

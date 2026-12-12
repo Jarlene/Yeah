@@ -1,0 +1,307 @@
+use super::common::*;
+use xai_grok_pager_pty_harness::{
+    InferenceEndpoint, InferenceExpectation, InferenceRequestMatcher, inference_requests,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(30);
+const STARTUP: &str = "JAZ_TEST_SESSION_READY";
+const PROMPT: &str = "JAZ_TEST_COMPUTE_FROM_SCOPE";
+const OBSERVATION: &str = "JAZ_OBSERVATION_41";
+const NORMAL_CHAT: &str = "JAZ_TEST_NORMAL_CHAT_RESTORED";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored"]
+async fn jaz_mode_in_tui() {
+    let content = ContentController::start().await.expect("start content");
+    let mut harness = spawn_tui(&content, "--no-leader");
+    verify_jaz_session(&content, &mut harness);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored"]
+async fn jaz_mode_with_default_leader_in_tui() {
+    let content = ContentController::start().await.expect("start content");
+    let mut harness = spawn_tui(&content, "--leader");
+    verify_jaz_session(&content, &mut harness);
+    // Windows maps the socket path to a named pipe, leaving only its lock on disk.
+    let endpoint_evidence = if cfg!(windows) { ".lock" } else { ".sock" };
+    assert!(
+        std::fs::read_dir(content.sandbox().grok_home())
+            .expect("read isolated Grok home")
+            .filter_map(Result::ok)
+            .any(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                (name.starts_with("leader-desktop-jaz1") || name.starts_with("leader-jaz1"))
+                    && name.ends_with(endpoint_evidence)
+            }),
+        "TUI did not use the Jaz-enabled leader's default endpoint"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored"]
+async fn jaz_mode_cancels_and_recovers_in_tui() {
+    let content = ContentController::start().await.expect("start content");
+    let mut harness = spawn_tui(&content, "--no-leader");
+    start_session(&content, &mut harness);
+
+    let mut blocked = expect_jaz_step(
+        &content,
+        "hold a Jaz model step at its terminal event",
+        "JAZ_TEST_BLOCKED_STEP",
+        r#"finish("JAZ_CANCEL_SHOULD_NOT_COMPLETE");"#,
+        true,
+    );
+    submit(&mut harness, "/jaz JAZ_TEST_BLOCKED_STEP");
+    let [response, response_aux, chat, chat_aux] = &mut blocked;
+    tokio::time::timeout(TIMEOUT, async {
+        tokio::select! {
+            _ = response.wait_blocked() => {}
+            _ = response_aux.wait_blocked() => {}
+            _ = chat.wait_blocked() => {}
+            _ = chat_aux.wait_blocked() => {}
+        }
+    })
+    .await
+    .expect("Jaz inference reached the cancellation barrier");
+
+    harness.inject_keys(keys::CTRL_C).expect("cancel Jaz turn");
+    wait(&mut harness, "Turn cancelled by user");
+    for expectation in &blocked {
+        expectation.release();
+    }
+
+    let recovered = expect_jaz_step(
+        &content,
+        "new Jaz task after cancellation",
+        "JAZ_TEST_RECOVERY_STEP",
+        r#"finish("JAZ_RECOVERY_" + "RESULT");"#,
+        false,
+    );
+    submit(&mut harness, "/jaz JAZ_TEST_RECOVERY_STEP");
+    wait(&mut harness, "JAZ_RECOVERY_RESULT");
+    assert_step(&recovered);
+    assert!(
+        !harness
+            .full_text()
+            .contains("JAZ_CANCEL_SHOULD_NOT_COMPLETE")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored"]
+async fn jaz_mode_uses_native_tool_permissions_and_keeps_chat_history_valid() {
+    const FILE_CONTENT: &str = "JAZ_NATIVE_TOOL_FILE_CONTENT\nold edit line\n";
+    const CHAT_PROMPT: &str = "JAZ_TEST_CHAT_AFTER_NATIVE_TOOL";
+    const CHAT_REPLY: &str = "JAZ_CHAT_AFTER_NATIVE_TOOL_OK";
+    const REJECT: &str = "No, reject";
+
+    let content = ContentController::start().await.expect("start content");
+    let fixture = content.home().join("jaz_fixture.txt");
+    std::fs::write(&fixture, FILE_CONTENT).expect("seed file for the native read tool");
+    let mut harness = spawn_tui(&content, "--no-leader");
+    start_session(&content, &mut harness);
+
+    submit(
+        &mut harness,
+        r#"/jaz code let tool_result = tool("read_file", #{target_file: "jaz_fixture.txt"}); tool_result.text;"#,
+    );
+    wait(&mut harness, "JAZ_NATIVE_TOOL_FILE_CONTENT");
+    assert!(harness.full_text().contains("Jaz code result"));
+
+    submit(
+        &mut harness,
+        r#"/jaz code tool("search_replace", #{file_path: "jaz_fixture.txt", old_string: "old edit line", new_string: "unauthorized edit"});"#,
+    );
+    harness
+        .wait_for_text(REJECT, TIMEOUT)
+        .expect("editing from Jaz prompts for regular Grok permission");
+    let reject_row = harness
+        .screen_contents()
+        .lines()
+        .find(|row| row.contains(REJECT))
+        .and_then(|row| {
+            row.split_whitespace()
+                .find_map(|value| value.parse::<usize>().ok())
+        })
+        .expect("permission reject option number");
+    assert!((1..=9).contains(&reject_row));
+    let navigation = format!("{}{}", "\x1b[A".repeat(9), "\x1b[B".repeat(reject_row - 1));
+    harness
+        .inject_keys(navigation.as_bytes())
+        .expect("select the reject permission option");
+    harness
+        .wait_until("reject option selected", TIMEOUT, |h| {
+            h.screen_contents()
+                .lines()
+                .any(|row| row.contains(REJECT) && (row.contains("(●)") || row.contains("(•)")))
+        })
+        .expect("the permission prompt highlights Reject");
+    harness.inject_keys(b"\r").expect("reject the file edit");
+    harness
+        .wait_for_text_absent(REJECT, TIMEOUT)
+        .expect("permission prompt closed");
+    assert_eq!(std::fs::read_to_string(fixture).unwrap(), FILE_CONTENT);
+    harness
+        .wait_for_turn_idle(TIMEOUT)
+        .expect("rejected Jaz turn completed");
+
+    let normal = content.expect_agent_turn("ordinary chat after Jaz tools", CHAT_REPLY);
+    submit(&mut harness, CHAT_PROMPT);
+    wait(&mut harness, CHAT_REPLY);
+    normal.assert_satisfied();
+    let request = inference_requests(&content)
+        .into_iter()
+        .filter_map(|entry| entry.body.map(|body| body.to_string()))
+        .find(|body| body.contains(CHAT_PROMPT))
+        .expect("ordinary Grok request after the Jaz tool call");
+    assert!(
+        !request.contains(r#""role":"tool""#)
+            && !request.contains(r#""type":"function_call_output""#)
+            && !request.contains("JAZ_NATIVE_TOOL_FILE_CONTENT"),
+        "ordinary Grok request retained the Jaz tool result: {request}"
+    );
+}
+
+fn spawn_tui(content: &ContentController, leader_flag: &str) -> PtyHarness {
+    let binary = pager_binary().expect("resolve pager binary");
+    PtyHarness::spawn_with_content_env_ops_in_dir(
+        &binary,
+        DEFAULT_ROWS,
+        DEFAULT_COLS,
+        content,
+        &[leader_flag, "--trust"],
+        &[],
+        Some(content.home()),
+    )
+    .expect("spawn pager")
+}
+
+fn start_session(content: &ContentController, harness: &mut PtyHarness) {
+    let startup = content.expect_agent_turn("establish pager session", STARTUP);
+    harness
+        .wait_for_text(WELCOME_SCREEN_SENTINEL, WELCOME_TIMEOUT)
+        .expect("welcome");
+    submit(harness, "Start this session.");
+    wait(harness, STARTUP);
+    startup.assert_satisfied();
+}
+
+fn verify_jaz_session(content: &ContentController, harness: &mut PtyHarness) {
+    start_session(content, harness);
+
+    harness.inject_keys(b"/ja").expect("type slash prefix");
+    harness
+        .wait_for_text("Open the Jaz coding console or run a Jaz task", TIMEOUT)
+        .expect("ACP slash autocomplete advertises Jaz");
+    harness.inject_keys(b"z\r").expect("activate Jaz mode");
+    wait(harness, "Jaz mode active");
+
+    submit(
+        harness,
+        r#"/jaz code let seed = 41; print("JAZ_USER_REPL_" + "READY");"#,
+    );
+    wait(harness, "JAZ_USER_REPL_READY");
+
+    let first = expect_jaz_step(
+        content,
+        "inspect the user's variable",
+        PROMPT,
+        r#"print("JAZ_OBSERVATION_" + seed.to_string());"#,
+        false,
+    );
+    // Narrow the second response to the actual evaluated output. The preceding
+    // model message uses an expression, so its source cannot match this marker.
+    let second = expect_jaz_step(
+        content,
+        "use the Rhai observation",
+        OBSERVATION,
+        "let result = seed + 1; finish(#{ calculated: result });",
+        false,
+    );
+    submit(harness, PROMPT);
+    wait(harness, r#""calculated": 42"#);
+    assert!(harness.full_text().contains("Jaz result"));
+    assert_step(&first);
+    assert_step(&second);
+
+    submit(harness, "/jaz vars");
+    wait(harness, "Jaz variables");
+    assert!(
+        harness.full_text().contains(r#""result": 42"#),
+        "Jaz did not keep the model's variable in the shared REPL\n{}",
+        harness.full_text()
+    );
+
+    submit(harness, "/jaz exit");
+    wait(harness, "Jaz mode closed");
+    let restored = content.expect_agent_turn("normal turn after leaving Jaz", NORMAL_CHAT);
+    submit(harness, "Resume ordinary chat.");
+    wait(harness, NORMAL_CHAT);
+    restored.assert_satisfied();
+}
+
+fn submit(harness: &mut PtyHarness, input: &str) {
+    harness
+        .inject_keys(format!("{input}\r").as_bytes())
+        .expect("submit input");
+}
+
+fn wait(harness: &mut PtyHarness, marker: &str) {
+    harness.wait_for_text(marker, TIMEOUT).expect("Jaz output");
+    harness.wait_for_turn_idle(TIMEOUT).expect("idle composer");
+}
+
+fn expect_jaz_step(
+    content: &ContentController,
+    label: &str,
+    fragment: &'static str,
+    code: &str,
+    blocked: bool,
+) -> [InferenceExpectation; 4] {
+    use InferenceEndpoint::{ChatCompletions, Responses};
+    use InferenceRequestMatcher as Match;
+
+    // Provider transport and turn-index headers can vary. The request's
+    // prompt or observation is sufficient to identify the Jaz step.
+    [
+        (
+            "Responses foreground",
+            Match::foreground_containing(Responses, fragment),
+            sse::responses_api_script_exact(code, "test-model"),
+        ),
+        (
+            "Responses auxiliary",
+            Match::auxiliary_containing(Responses, fragment),
+            sse::responses_api_script_exact(code, "test-model"),
+        ),
+        (
+            "Chat Completions foreground",
+            Match::foreground_containing(ChatCompletions, fragment),
+            sse::chat_completion_script_exact(code, "test-model"),
+        ),
+        (
+            "Chat Completions auxiliary",
+            Match::auxiliary_containing(ChatCompletions, fragment),
+            sse::chat_completion_script_exact(code, "test-model"),
+        ),
+    ]
+    .map(|(route, matcher, events)| {
+        let label = format!("{label} ({route})");
+        let response = ScriptedResponse::sse(events);
+        if blocked {
+            content.expect_response_blocked(label, matcher, response)
+        } else {
+            content.expect_response(label, matcher, response)
+        }
+    })
+}
+
+fn assert_step(expected: &[InferenceExpectation; 4]) {
+    assert!(
+        expected.iter().any(InferenceExpectation::is_satisfied),
+        "Jaz inference was not satisfied: {}",
+        expected[0].diagnostic()
+    );
+}

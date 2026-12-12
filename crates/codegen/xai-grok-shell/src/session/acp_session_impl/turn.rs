@@ -690,6 +690,13 @@ impl SessionActor {
             }
         };
         let prompt_blocks = match resolved {
+            Ok(blocks)
+                if policy.slash == SlashAuthority::HumanCatalog && self.jaz_mode_active() =>
+            {
+                self.persist_host_turn_user_echo(&original_prompt_text, prompt_id);
+                self.mark_front_message_committed().await;
+                return self.execute_jaz_prompt(&blocks).await;
+            }
             Ok(blocks) => blocks,
             Err(SlashCommandOutcome::Builtin(action)) => {
                 let text_block =

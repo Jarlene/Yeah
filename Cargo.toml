@@ -59,6 +59,7 @@ members = [
     "crates/codegen/xai-grok-gui/crates/xai-desktop-grok",
     "crates/codegen/xai-grok-gui/benches/desktop",
     "crates/codegen/xai-grok-gui/tests",
+    "crates/codegen/xai-grok-jaz",
     "crates/codegen/xai-grok-memory",
     "crates/codegen/xai-grok-mermaid",
     "crates/codegen/xai-grok-models",

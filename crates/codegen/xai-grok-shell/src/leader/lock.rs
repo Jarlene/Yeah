@@ -51,9 +51,8 @@ fn lock_path_for_socket(socket: &Path) -> PathBuf {
     socket.with_extension("lock")
 }
 
-/// Native desktop tools must run under a leader built with the same tool registration.
-/// A stock Grok leader can have the same release version, so give the desktop build its
-/// own default endpoint and leave explicit socket overrides in control.
+/// A leader with the same release version may lack Jaz or the desktop tool pack.
+/// Keep default endpoints distinct for the native capabilities required by this build.
 fn resolve_socket_path(
     override_socket: Option<PathBuf>,
     root: &Path,
@@ -63,7 +62,7 @@ fn resolve_socket_path(
     override_socket.unwrap_or_else(|| {
         let desktop = if native_desktop_tools { "-desktop" } else { "" };
         let suffix = compute_ws_url_suffix(ws_url);
-        root.join(format!("leader{desktop}{suffix}.sock"))
+        root.join(format!("leader{desktop}-jaz1{suffix}.sock"))
     })
 }
 
@@ -76,7 +75,7 @@ pub fn lock_path_for_ws_url(ws_url: &str) -> PathBuf {
 }
 
 pub fn socket_path_for_ws_url_in(root: &Path, ws_url: &str) -> PathBuf {
-    resolve_socket_path(None, root, ws_url, false)
+    resolve_socket_path(None, root, ws_url, xai_grok_tools::desktop::available())
 }
 
 pub fn socket_path_for_ws_url(ws_url: &str) -> PathBuf {
@@ -313,21 +312,27 @@ mod tests {
     fn no_override_falls_back_to_ws_url_derivation() {
         let root = Path::new("/home/u/.grok");
         let socket = resolve_socket_path(None, root, "", false);
-        assert_eq!(socket, root.join("leader.sock"));
-        assert_eq!(lock_path_for_socket(&socket), root.join("leader.lock"));
+        assert_eq!(socket, root.join("leader-jaz1.sock"));
+        assert_eq!(lock_path_for_socket(&socket), root.join("leader-jaz1.lock"));
     }
 
     #[test]
-    fn desktop_build_uses_a_separate_endpoint_for_each_relay() {
+    fn jaz_default_socket_separates_desktop_builds_relays_and_older_leaders() {
         let root = Path::new("/home/u/.grok");
         let relay = "wss://custom.example/ws";
         assert_eq!(
             resolve_socket_path(None, root, "", true),
-            root.join("leader-desktop.sock")
+            root.join("leader-desktop-jaz1.sock")
         );
         let socket = resolve_socket_path(None, root, relay, true);
-        let suffix = format!("-desktop{}", compute_ws_url_suffix(relay));
+        let relay_suffix = compute_ws_url_suffix(relay);
+        let suffix = format!("-desktop-jaz1{relay_suffix}");
         assert_eq!(socket, root.join(format!("leader{suffix}.sock")));
+        assert_ne!(
+            socket,
+            root.join(format!("leader-desktop{relay_suffix}.sock"))
+        );
+        assert_ne!(socket, root.join(format!("leader{relay_suffix}.sock")));
         assert_ne!(socket, resolve_socket_path(None, root, relay, false));
         assert_eq!(
             ws_url_suffix_from_paths(&lock_path_for_socket(&socket), &socket),

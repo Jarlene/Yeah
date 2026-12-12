@@ -14283,6 +14283,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "xai-grok-jaz"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "rhai",
+ "serde_json",
+ "thiserror 2.0.18",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "xai-grok-lifecycle"
 version = "0.1.0"
 dependencies = [
@@ -15123,6 +15135,7 @@ dependencies = [
  "xai-grok-foreign-sessions",
  "xai-grok-hooks",
  "xai-grok-http",
+ "xai-grok-jaz",
  "xai-grok-login",
  "xai-grok-mcp",
  "xai-grok-memory",

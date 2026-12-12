@@ -2,6 +2,29 @@
 use super::hooks::RewriteProblem;
 use super::mcp_argument_coercion;
 use super::*;
+
+/// A Jaz cell receives the existing tool pipeline's result on its own conversation.
+/// Scope this by call ID so any unrelated updates still use the ordinary chat.
+struct JazToolResult {
+    id: String,
+    intent: String,
+    output: std::cell::RefCell<Option<ConversationItem>>,
+    followups: std::cell::RefCell<Vec<String>>,
+    failed: std::cell::Cell<bool>,
+}
+
+tokio::task_local! {
+    static JAZ_TOOL_RESULT: JazToolResult;
+}
+
+fn bound_jaz_tool_text(mut text: String, max_bytes: usize) -> String {
+    text.retain(|ch| !ch.is_control() || matches!(ch, '\n' | '\t'));
+    if text.len() > max_bytes {
+        text.truncate(text.floor_char_boundary(max_bytes));
+        text.push_str("\n[Output truncated]");
+    }
+    text
+}
 use futures::StreamExt;
 use tracing::Instrument;
 use xai_grok_hooks::result::HookDecision;
@@ -307,6 +330,67 @@ pub(super) struct BridgeToolSuccess<'a> {
     pub model_output_override: Option<String>,
 }
 impl SessionActor {
+    /// Run one Jaz capability request through the regular Grok permission, hook and tool path.
+    pub(super) async fn execute_jaz_tool(
+        &self,
+        name: &str,
+        arguments: serde_json::Value,
+        requested_model: Option<String>,
+        intent: &str,
+    ) -> Result<serde_json::Value, String> {
+        use crate::sampling::types::{ToolCallFunction, ToolCallResponse};
+
+        let id = format!("jaz-{}", uuid::Uuid::new_v4());
+        let call = ToolCallResponse {
+            id: id.clone(),
+            kind: "function".into(),
+            function: ToolCallFunction::from_json(name, &arguments),
+        };
+        JAZ_TOOL_RESULT
+            .scope(
+                JazToolResult {
+                    id,
+                    intent: intent.to_owned(),
+                    output: Default::default(),
+                    followups: Default::default(),
+                    failed: Default::default(),
+                },
+                async {
+                    let outcome = self
+                        .execute_tool_calls(vec![call], requested_model)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    JAZ_TOOL_RESULT.with(|capture| {
+                        let output = capture
+                            .output
+                            .take()
+                            .ok_or_else(|| format!("Tool `{name}` finished without a result"))?;
+                        let text = bound_jaz_tool_text(output.text_content(), 8 * 1024);
+                        if capture.failed.get() || !matches!(outcome, ToolLoop::Continue) {
+                            return Err(text);
+                        }
+                        Ok(serde_json::json!({
+                            "text": text,
+                            "notes": capture.followups.take(),
+                        }))
+                    })
+                },
+            )
+            .await
+    }
+
+    fn push_tool_call_result(&self, item: ConversationItem) {
+        let mut item = Some(item);
+        let _ = JAZ_TOOL_RESULT.try_with(|capture| {
+            if matches!(item.as_ref(), Some(ConversationItem::ToolResult(result)) if result.tool_call_id == capture.id) {
+                capture.output.replace(item.take());
+            }
+        });
+        if let Some(item) = item {
+            self.chat_state_handle.push_tool_result(item);
+        }
+    }
+
     /// Merge the canonical `x.ai/tool` identity envelope into a tool-call event's `_meta`, resolving the tool from the live toolset by wire name.
     pub(super) fn stamp_tool_meta(
         &self,
@@ -375,6 +459,17 @@ impl SessionActor {
                 .await?;
             }
         }
+        if JAZ_TOOL_RESULT
+            .try_with(|capture| {
+                capture.followups.replace(
+                    deferred_followups
+                        .iter()
+                        .take(4)
+                        .map(|item| bound_jaz_tool_text(item.text_content(), 1024))
+                        .collect(),
+                );
+            })
+            .is_err()
         {
             let _span = if !deferred_followups.is_empty() {
                 Some(
@@ -390,9 +485,9 @@ impl SessionActor {
             for chat in deferred_followups {
                 self.chat_state_handle.push_user_message(chat);
             }
+            self.drain_interjections_at_safe_point().await;
+            self.flush_pending_skill_reminders().await;
         }
-        self.drain_interjections_at_safe_point().await;
-        self.flush_pending_skill_reminders().await;
         if let Some(final_result) = final_result {
             return Ok(final_result);
         }
@@ -489,7 +584,10 @@ impl SessionActor {
         requested_model: Option<&str>,
     ) -> Result<(), acp::Error> {
         if self.permissions.is_auto_mode() {
-            let conversation = self.chat_state_handle.get_conversation().await;
+            let conversation = match JAZ_TOOL_RESULT.try_with(|capture| capture.intent.clone()) {
+                Ok(intent) => vec![ConversationItem::user(intent)],
+                Err(_) => self.chat_state_handle.get_conversation().await,
+            };
             super::refresh_classifier_transcript(&self.permissions, &conversation);
         }
         let mcp_surface_requested = tool_calls.iter().any(|c| {
@@ -526,8 +624,7 @@ impl SessionActor {
                         format!("Tool execution cancelled for tool `{}`", call.function.name)
                     }
                 };
-                self.chat_state_handle
-                    .push_tool_result(ConversationItem::tool_result(call.id.clone(), message));
+                self.push_tool_call_result(ConversationItem::tool_result(call.id.clone(), message));
                 continue;
             }
             self.emit_event(crate::session::events::Event::ToolStarted {
@@ -561,6 +658,7 @@ impl SessionActor {
                     }
                 }
                 Err(tool_loop) => {
+                    let _ = JAZ_TOOL_RESULT.try_with(|capture| capture.failed.set(true));
                     self.events.tool_finished();
                     if let Some((server, tool)) =
                         crate::session::mcp_servers::parse_mcp_tool_name(&call_name)
@@ -1072,6 +1170,9 @@ impl SessionActor {
                 }
                 Err(_) => true,
             };
+            if tool_failed {
+                let _ = JAZ_TOOL_RESULT.try_with(|capture| capture.failed.set(true));
+            }
             let (ext_tool_output, ext_error_message) = if xai_grok_telemetry::external::is_active()
             {
                 external_tool_bodies(&result)
@@ -2048,7 +2149,7 @@ impl SessionActor {
                         self.send_update(acp::SessionUpdate::ToolCallUpdate(tool_update), None)
                             .await;
                         let tool_chat = ConversationItem::tool_result(call.id.clone(), message);
-                        self.chat_state_handle.push_tool_result(tool_chat);
+                        self.push_tool_call_result(tool_chat);
                         return Ok(Err(ToolLoop::Continue));
                     }
                     PlanApprovalOutcome::Cancelled => {
@@ -2070,7 +2171,7 @@ impl SessionActor {
                         self.send_update(acp::SessionUpdate::ToolCallUpdate(tool_update), None)
                             .await;
                         let tool_chat = ConversationItem::tool_result(call.id.clone(), message);
-                        self.chat_state_handle.push_tool_result(tool_chat);
+                        self.push_tool_call_result(tool_chat);
                         return Ok(Err(ToolLoop::Continue));
                     }
                     PlanApprovalOutcome::Approved => {
@@ -2841,7 +2942,7 @@ impl SessionActor {
         )
         .await;
         let tool_chat = ConversationItem::tool_result(call_id.to_string(), message);
-        self.chat_state_handle.push_tool_result(tool_chat);
+        self.push_tool_call_result(tool_chat);
         Ok(())
     }
     /// Queued auto-wake synthetic prompts for a task/subagent the model already learned about are dropped before they get flushed to chat history.
@@ -3102,7 +3203,7 @@ impl SessionActor {
                 inline_images,
             )
         };
-        self.chat_state_handle.push_tool_result(tool_chat);
+        self.push_tool_call_result(tool_chat);
         let mut deferred_followups = Vec::new();
         if !extracted_images.is_empty() {
             let count = extracted_images.len();
@@ -3292,7 +3393,7 @@ impl SessionActor {
         )
         .await;
         let tool_chat = ConversationItem::tool_result(call_id.to_string(), message);
-        self.chat_state_handle.push_tool_result(tool_chat);
+        self.push_tool_call_result(tool_chat);
         vec![]
     }
     /// Model-facing rejection for a non-plan-file edit while plan mode is active.
@@ -3330,7 +3431,7 @@ impl SessionActor {
         self.send_update(acp::SessionUpdate::ToolCallUpdate(tool_update), None)
             .await;
         let tool_chat = ConversationItem::tool_result(model_call_id.to_owned(), reason);
-        self.chat_state_handle.push_tool_result(tool_chat);
+        self.push_tool_call_result(tool_chat);
         Ok(())
     }
 }

@@ -93,6 +93,8 @@ pub(crate) use types::*;
 pub use types::{TodoGateDecision, TodoGateReason};
 #[path = "acp_session_impl/goal.rs"]
 mod goal;
+#[path = "acp_session_impl/jaz.rs"]
+mod jaz;
 #[path = "acp_session_impl/named_workflow_args.rs"]
 mod named_workflow_args;
 #[path = "acp_session_impl/turn.rs"]
@@ -1123,6 +1125,7 @@ pub(crate) struct SessionActor {
     /// `tool_context.is_turn_active` is the agent-wide coordinator flag shared by all sessions, so it is unusable for per-session decisions.
     /// `Arc` so it can be re-checked inside the chat-state actor's `RepairHistory` handler.
     pub(crate) session_turn_active: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) jaz: jaz::JazState,
     /// Out-of-band capture of streamed generations for trace upload; never returned by `BuildConversationRequest` or sent back to the model.
     /// `Completed` drops the in-progress generation without wiping earlier uncommitted ones, so a same-turn doomloop retry is preserved.
     /// A queued prompt's `StreamStarted` can reset the live slot between cancel and `TakeStreamingCapture`, so the take sees a prompt-id mismatch and drops `streaming_partial.json`.
@@ -1260,7 +1263,7 @@ impl SessionActor {
         self.build_local_command_availability(&tool_names)
     }
     /// Build the `CommandAvailability` snapshot from a precomputed slice of tool names plus the live session-scoped capability state.
-    /// Single source of truth for the seven gate fields.
+    /// Single source of truth for command gates.
     /// Both `command_availability` (resolve path) and `send_available_commands_update` (advertise path) call this so the two paths can never drift.
     fn build_command_availability(
         &self,
@@ -1307,6 +1310,7 @@ impl SessionActor {
             hooks: self.hook_registry.borrow().is_some(),
             plugins: self.plugin_registry.borrow().is_some(),
             goal,
+            jaz: self.jaz_available(),
             workflows: tool_names.iter().any(|n| {
                 n == xai_grok_tools::implementations::grok_build::workflow::WORKFLOW_TOOL_NAME
             }),

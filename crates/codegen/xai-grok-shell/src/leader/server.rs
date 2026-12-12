@@ -218,6 +218,7 @@ impl LeaderServerControlState {
             workspace_exposure: true,
             relaunch_v1: true,
             cursor_worker: cursor_worker::COMPILED_IN,
+            jaz_v1: true,
         }
     }
 }

@@ -42,6 +42,7 @@ pub(crate) enum BuiltinGate {
     Hooks,
     Plugins,
     Goal,
+    Jaz,
     WorkflowLaunches,
     WorkflowManagement,
 }
@@ -252,6 +253,18 @@ pub(super) const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         },
     },
     BuiltinCommand {
+        name: "jaz",
+        description: "Open the Jaz coding console or run a Jaz task",
+        argument_hint: Some("[task | code <Rhai> | vars | clear | exit]"),
+        aliases: &[],
+        model_authored_eligibility: ModelAuthoredEligibility::Denied,
+        gate: BuiltinGate::Jaz,
+        workflow_projection: WorkflowProjection::None,
+        resolve: |args| BuiltinAction::Jaz {
+            input: args.trim().to_owned(),
+        },
+    },
+    BuiltinCommand {
         name: "deep-research",
         description: "Research with bounded parallel agents, cross-check evidence, and write a cited report",
         argument_hint: Some("<query>"),
@@ -387,6 +400,7 @@ pub(crate) struct CommandAvailability {
     pub hooks: bool,
     pub plugins: bool,
     pub goal: bool,
+    pub jaz: bool,
     pub workflows: bool,
     pub workflow_management: bool,
 }
@@ -402,6 +416,7 @@ impl CommandAvailability {
             BuiltinGate::Hooks => self.hooks,
             BuiltinGate::Plugins => self.plugins,
             BuiltinGate::Goal => self.goal,
+            BuiltinGate::Jaz => self.jaz,
             BuiltinGate::WorkflowLaunches => self.workflows,
             BuiltinGate::WorkflowManagement => self.workflows || self.workflow_management,
         }
@@ -416,6 +431,7 @@ impl CommandAvailability {
             hooks: true,
             plugins: true,
             goal: true,
+            jaz: true,
             workflows: true,
             workflow_management: true,
         }
@@ -1251,6 +1267,9 @@ pub(super) enum BuiltinAction {
     GoalPause,
     GoalResume,
     GoalClear,
+    Jaz {
+        input: String,
+    },
     DeepResearch {
         query: String,
     },
@@ -1292,6 +1311,7 @@ impl BuiltinAction {
             | BuiltinAction::GoalPause
             | BuiltinAction::GoalResume
             | BuiltinAction::GoalClear => "goal",
+            BuiltinAction::Jaz { .. } => "jaz",
             BuiltinAction::DeepResearch { .. } => "deep-research",
             BuiltinAction::WorkflowManage { .. } => "workflow",
             BuiltinAction::WorkflowLaunch { .. } => "workflow",
@@ -1325,6 +1345,7 @@ impl BuiltinAction {
             | BuiltinAction::GoalPause
             | BuiltinAction::GoalResume
             | BuiltinAction::GoalClear => false,
+            BuiltinAction::Jaz { input } => !input.is_empty(),
             BuiltinAction::DeepResearch { .. } => true,
             BuiltinAction::WorkflowManage { .. } => true,
             BuiltinAction::WorkflowLaunch { input, .. } => !input.is_empty(),

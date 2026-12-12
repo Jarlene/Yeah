@@ -754,6 +754,7 @@ impl SessionActor {
             BuiltinAction::GoalSet { .. } => {
                 unreachable!("GoalSet is intercepted in handle_prompt")
             }
+            BuiltinAction::Jaz { input } => self.execute_jaz_command(&input).await,
             BuiltinAction::DeepResearch { query } => {
                 if query.is_empty() {
                     self.send_host_turn_slash_command_output(
