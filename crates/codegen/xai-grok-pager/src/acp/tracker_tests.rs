@@ -78,6 +78,179 @@ fn tool_update_completed(id: &str) -> acp::SessionUpdate {
         acp::ToolCallUpdateFields::new().status(Some(acp::ToolCallStatus::Completed)),
     ))
 }
+fn desktop_call(id: &str, title: &str, command: &str) -> acp::ToolCall {
+    acp::ToolCall::new(acp::ToolCallId::new(Arc::from(id)), title)
+        .kind(acp::ToolKind::Other)
+        .raw_input(Some(serde_json::json!({
+            "argv": [command, "--app", "private-application", "--stdin"],
+            "stdin": "private-input",
+        })))
+}
+
+fn desktop_row(block: &RenderBlock) -> &DesktopToolBlock {
+    let RenderBlock::ToolCall(ToolCallBlock::Desktop(row)) = block else {
+        panic!("expected desktop call, got {block:?}");
+    };
+    row
+}
+
+#[test]
+fn desktop_tracker_renders_pending_and_completed_in_one_private_row() {
+    use crate::scrollback::block::BlockContent;
+    use crate::scrollback::types::{BlockContext, DisplayMode, line_plain_text};
+
+    let mut sb = ScrollbackState::new();
+    let mut tracker = AcpUpdateTracker::new();
+    let tool = desktop_call("desktop-1", "renamed_desktop_tool", "screenshot")
+        .status(acp::ToolCallStatus::Pending)
+        .meta(
+            serde_json::json!({"x.ai/tool": {
+                "name": "renamed_desktop_tool",
+                "kind": "desktop",
+                "namespace": "desktop",
+            }})
+            .as_object()
+            .cloned(),
+        );
+    assert!(tracker.handle_update(acp::SessionUpdate::ToolCall(tool), &meta(), &mut sb));
+    let first = sb.get(0).expect("pending desktop row");
+    assert!(first.is_running);
+    assert_eq!(
+        desktop_row(&first.block).header_text(),
+        "Computer use · screenshot · running"
+    );
+
+    let output = serde_json::json!({
+        "type": "Desktop",
+        "exit_code": 0,
+        "envelope": {
+            "ok": true,
+            "command": "screenshot",
+            "data": {"data": "private-image-bytes"}
+        }
+    });
+    let update = acp::ToolCallUpdate::new(
+        acp::ToolCallId::new(Arc::from("desktop-1")),
+        acp::ToolCallUpdateFields::new()
+            .title(Some("Tool call".to_owned()))
+            .status(Some(acp::ToolCallStatus::Completed))
+            .raw_output(Some(output))
+            .content(Some(vec![acp::ToolCallContent::from(
+                acp::ContentBlock::Text(acp::TextContent::new("private-output")),
+            )])),
+    );
+    assert!(tracker.handle_update(acp::SessionUpdate::ToolCallUpdate(update), &meta(), &mut sb));
+    assert_eq!(sb.len(), 1);
+    let done = sb.get(0).expect("completed desktop row");
+    assert!(!done.is_running);
+    let row = desktop_row(&done.block);
+    assert!(row.is_success());
+    assert!(row.elapsed_ms().is_some());
+    let expected = "Computer use · screenshot · completed";
+    assert_eq!(done.block.searchable_text().as_deref(), Some(expected));
+    for mode in [DisplayMode::Collapsed, DisplayMode::Expanded] {
+        let output = row.output(&BlockContext {
+            width: 80,
+            mode,
+            is_running: false,
+            raw: true,
+            max_lines: None,
+            appearance: Default::default(),
+            is_selected: false,
+            cwd: None,
+        });
+        assert_eq!(output.lines.len(), 1);
+        assert_eq!(
+            line_plain_text(&output.lines.first().expect("desktop header").content),
+            expected
+        );
+    }
+}
+
+#[test]
+fn desktop_tracker_only_displays_known_commands_and_structured_status() {
+    let labels = SubagentLabelRegistry::default();
+    let tool = desktop_call("desktop-2", "computer_use", "type")
+        .status(acp::ToolCallStatus::Completed)
+        .raw_output(Some(serde_json::json!({
+            "type": "Desktop",
+            "envelope": {"data": {"disposition": {"delivery": "delivered_verified"}}}
+        })));
+    let block = tool_call_to_block(&tool, None, &labels);
+    assert_eq!(
+        desktop_row(&block).header_text(),
+        "Computer use · type · verified"
+    );
+    let tool = desktop_call("desktop-4", "computer_use", "mouse-click")
+        .status(acp::ToolCallStatus::Completed)
+        .raw_output(Some(serde_json::json!({
+            "type": "Desktop",
+            "envelope": {"data": {"disposition": {"delivery": "delivered_unverified"}}}
+        })));
+    let block = tool_call_to_block(&tool, None, &labels);
+    assert_eq!(
+        desktop_row(&block).header_text(),
+        "Computer use · mouse-click · delivered, unverified"
+    );
+    for code in ["POLICY_DENIED", "PERM_DENIED", "PERMISSION_DENIED"] {
+        let tool = desktop_call("desktop-3", "computer_use", "private-command-token")
+            .status(acp::ToolCallStatus::Failed)
+            .raw_output(Some(serde_json::json!({
+                "type": "Desktop",
+                "envelope": {"error": {"code": code, "message": "private-error"}}
+            })));
+        let block = tool_call_to_block(&tool, None, &labels);
+        assert_eq!(desktop_row(&block).header_text(), "Computer use · denied");
+        assert!(!desktop_row(&block).is_success());
+    }
+}
+
+#[test]
+fn desktop_tracker_marks_finished_calls_without_a_result_unconfirmed() {
+    let mut sb = ScrollbackState::new();
+    let mut tracker = AcpUpdateTracker::new();
+    let tool = desktop_call("desktop-cancelled", "computer_use", "snapshot")
+        .status(acp::ToolCallStatus::Pending);
+    tracker.handle_update(acp::SessionUpdate::ToolCall(tool), &meta(), &mut sb);
+    sb.finish_all_running();
+    let entry = sb.get(0).expect("desktop row");
+    assert!(!entry.is_running);
+    assert_eq!(
+        desktop_row(&entry.block).header_text(),
+        "Computer use · snapshot · unconfirmed"
+    );
+}
+
+#[test]
+fn desktop_tracker_keeps_mcp_and_custom_identity_out_of_native_rows() {
+    let labels = SubagentLabelRegistry::default();
+    let named_mcp = desktop_call("mcp-1", "computer_use__computer_apps", "status");
+    let same_title = desktop_call("mcp-2", "computer_use", "status").meta(
+        serde_json::json!({"x.ai/tool": {
+            "kind": "other",
+            "namespace": "mcp",
+            "name": "computer_use",
+        }})
+        .as_object()
+        .cloned(),
+    );
+    let custom = desktop_call("custom", "computer_use", "status").meta(
+        serde_json::json!({"x.ai/tool": {
+            "kind": "execute",
+            "namespace": "grok_build",
+            "name": "computer_use",
+        }})
+        .as_object()
+        .cloned(),
+    );
+    for call in [named_mcp, same_title, custom] {
+        assert!(!matches!(
+            tool_call_to_block(&call, None, &labels),
+            RenderBlock::ToolCall(ToolCallBlock::Desktop(_))
+        ));
+    }
+}
+
 fn user_message(text: &str) -> acp::SessionUpdate {
     acp::SessionUpdate::UserMessageChunk(acp::ContentChunk::new(acp::ContentBlock::Text(
         acp::TextContent::new(text.to_string()),

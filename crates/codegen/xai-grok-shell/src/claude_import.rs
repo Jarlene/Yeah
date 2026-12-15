@@ -121,6 +121,8 @@ fn import_permission(
         ToolFilter::WebFetch => ImportTool::WebFetch,
         ToolFilter::WebSearch => ImportTool::WebSearch,
         ToolFilter::AgentMessage => ImportTool::AgentMessage,
+        // Desktop rules are Grok-native and have no Claude rule equivalent.
+        ToolFilter::Desktop(_) => return None,
     };
     let action = match rule.action {
         RuleAction::Allow => ImportRuleAction::Allow,

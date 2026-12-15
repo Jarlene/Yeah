@@ -1,0 +1,44 @@
+name: desktop-contract
+
+on:
+  pull_request:
+    paths:
+      - "crates/codegen/xai-grok-gui/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/desktop-contract.yml"
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-contract
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Frozen contract counts
+        run: cargo test -p xai-desktop-core --test contract_counts
+      - name: Contract and registry parity
+        run: cargo run -p xtask -- contract-check
+      - name: Pinned vendor and no latest
+        run: |
+          bash crates/codegen/xai-grok-gui/scripts/desktop/vendor-sync.sh --check
+          cargo run -p xtask -- no-latest
+      - name: Breaking-change guard
+        run: cargo run -p xtask -- breaking-change
+      - name: Upload contract result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-contract-result
+          path: |
+            crates/codegen/xai-grok-gui/contracts/desktop/tool-contract.yaml
+            crates/codegen/xai-grok-gui/crates/xai-desktop-core/src/registry_generated.rs
+          if-no-files-found: error

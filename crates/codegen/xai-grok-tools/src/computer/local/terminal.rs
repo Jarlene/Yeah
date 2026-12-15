@@ -2586,6 +2586,10 @@ impl Default for LocalTerminalBackend {
 
 #[async_trait::async_trait]
 impl TerminalBackend for LocalTerminalBackend {
+    fn runs_on_host(&self) -> bool {
+        true
+    }
+
     async fn run(&self, request: TerminalRunRequest) -> Result<TerminalRunResult, ComputerError> {
         let (reply_tx, reply_rx) = oneshot::channel();
 

@@ -130,6 +130,9 @@ fn scope_for_access(access: &AccessKind) -> &'static str {
         | AccessKind::MCPTool { .. }
         | AccessKind::AgentMessage { .. }
         | AccessKind::Tool(_) => "write",
+        // Desktop cards default to the conservative write scope; the dedicated
+        // DesktopFilter carries the precise access class to the tool layer.
+        AccessKind::Desktop(_) => "write",
         AccessKind::Read(_)
         | AccessKind::Grep { .. }
         | AccessKind::WebFetch(_)
@@ -150,6 +153,7 @@ fn describe_access(access: &AccessKind) -> String {
             format!("Send a message to subagent {subagent_id}")
         }
         AccessKind::Tool(name) => format!("Run {name}"),
+        AccessKind::Desktop(kind) => format!("Use desktop {}", kind.as_str()),
     }
 }
 

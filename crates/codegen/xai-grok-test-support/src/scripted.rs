@@ -110,6 +110,13 @@ impl ScriptedResponse {
         }
     }
 
+    /// Simulate hitting the output-token limit after emitting the given text.
+    pub fn output_limit(endpoint: crate::InferenceEndpoint, text: &str, model: &str) -> Self {
+        Self::sse(crate::tool_call_turn::cut_reply_events(
+            endpoint, text, model,
+        ))
+    }
+
     /// [`SseEvent::hold`] waits on the server's reply hold.
     pub(crate) fn with_body_hold(mut self, hold: BodyHold) -> Self {
         self.body_hold = Some(hold);

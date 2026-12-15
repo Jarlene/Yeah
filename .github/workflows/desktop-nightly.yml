@@ -1,0 +1,84 @@
+name: desktop-nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nightly:
+    name: nightly-${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            platform: macos
+            ct: [CT-001, CT-005, CT-006]
+          - runner: windows-2022
+            platform: windows
+            ct: [CT-002, CT-005, CT-006]
+          - runner: ubuntu-24.04
+            platform: linux-x11
+            ct: [CT-003, CT-005, CT-006]
+          - runner: ubuntu-24.04
+            platform: linux-wayland
+            ct: [CT-004]
+    env:
+      CARGO_TERM_COLOR: always
+      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-nightly-${{ matrix.platform }}
+      DESKTOP_CI_OUT_DIR: ${{ runner.temp }}/desktop-ci-nightly-${{ matrix.platform }}
+      GROK_TEST_TIER: nightly
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Matrix expansion and CT assignment
+        shell: bash
+        run: bash crates/codegen/xai-grok-gui/scripts/desktop/ci matrix
+      - name: Environment isolation
+        shell: bash
+        run: bash crates/codegen/xai-grok-gui/scripts/desktop/ci env-isolation
+      - name: Start X11 server (linux-x11)
+        if: matrix.platform == 'linux-x11'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          Xvfb :99 -screen 0 1280x800x24 &
+      - name: Install headless Wayland (linux-wayland)
+        if: matrix.platform == 'linux-wayland'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y weston
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 0700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --socket=wayland-ci &
+          sleep 2
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "WAYLAND_DISPLAY=wayland-ci" >> "$GITHUB_ENV"
+      - name: Nightly compatibility checks ${{ matrix.ct }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ct in ${{ join(matrix.ct, ' ') }}; do
+            bash crates/codegen/xai-grok-gui/scripts/desktop/ci ct "$ct"
+          done
+      - name: Full desktop suites
+        shell: bash
+        run: cargo test -p xai-desktop-core -p xai-desktop-testkit -p xai-desktop-host -p xai-desktop-platform
+      - name: Upload nightly evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-nightly-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/desktop-ci-nightly-${{ matrix.platform }}/*.log
+          if-no-files-found: warn

@@ -595,6 +595,7 @@ fn available_commands_orders_builtins_first() {
             "reload-plugins",
             "session-info",
             "feedback",
+            "jaz",
             "deep-research",
             "workflow",
             "goal",
@@ -610,6 +611,44 @@ fn advertised_names(availability: CommandAvailability) -> Vec<String> {
         .into_iter()
         .map(|c| c.name)
         .collect()
+}
+
+#[test]
+fn jaz_advertises_and_resolves_only_in_available_human_catalog() {
+    let availability = CommandAvailability {
+        jaz: true,
+        ..Default::default()
+    };
+    assert!(
+        advertised_names(availability)
+            .iter()
+            .any(|name| name == "jaz")
+    );
+    assert!(
+        !advertised_names(Default::default())
+            .iter()
+            .any(|name| name == "jaz")
+    );
+    let prompt = || vec![text_block("/jaz code let value = 42;")];
+    let action = resolve(
+        prompt(),
+        &[],
+        availability,
+        SkillSlashRewrite::default(),
+        &[],
+    );
+    assert!(matches!(
+        action,
+        Err(SlashCommandOutcome::Builtin(BuiltinAction::Jaz { input }))
+            if input == "code let value = 42;"
+    ));
+    assert!(matches!(
+        crate::session::slash_authority::resolve(&prompt(), BUILTIN_COMMANDS),
+        crate::session::slash_authority::AuthorityResolution::ModelAuthoredSkillCandidate {
+            command_name: "jaz",
+            ..
+        }
+    ));
 }
 
 #[test]

@@ -610,6 +610,7 @@ pub fn spawn_permission_manager_with_pin(
                             ("agent_message".to_owned(), Some(subagent_id.clone()))
                         }
                         AccessKind::Tool(name) => ("tool".to_owned(), Some(name.clone())),
+                        AccessKind::Desktop(kind) => (format!("desktop:{}", kind.as_str()), None),
                     };
 
                     let denials = std::cell::Cell::new(DenialCounters {
@@ -1226,6 +1227,7 @@ pub fn spawn_permission_manager_with_pin(
                             }
                         }
                         AccessKind::AgentMessage { .. } | AccessKind::Tool(_) => None,
+                        AccessKind::Desktop(_) => None,
                         AccessKind::WebFetch(url) => match url::Url::parse(url) {
                             Ok(parsed_url) => {
                                 if let Some(reject) =

@@ -13,6 +13,7 @@ pub(super) fn drain_tool_layer_extracted_images(
             std::mem::take(&mut fc.extracted_images)
         }
         ToolsToolOutput::MCP(mcp) => std::mem::take(&mut mcp.extracted_images),
+        ToolsToolOutput::Desktop(desktop) => desktop.take_image().into_iter().collect(),
         _ => Vec::new(),
     }
 }
@@ -135,6 +136,44 @@ mod tests {
             panic!("expected FileContent");
         };
         assert!(fc.extracted_images.is_empty());
+    }
+
+    #[test]
+    fn desktop_screenshot_reaches_vision_without_pixels_in_hook_output() {
+        let output = serde_json::from_value(serde_json::json!({
+            "type": "Desktop",
+            "exit_code": 0,
+            "envelope": {
+                "version": "2.7",
+                "command": "screenshot",
+                "ok": true,
+                "data": {"width": 640, "height": 480, "format": "png", "data": "iVBORw=="}
+            }
+        }))
+        .unwrap();
+        let drained = DrainedToolSuccess::new(run_result(output));
+        let json = serde_json::to_value(drained.output()).unwrap();
+
+        assert_eq!(
+            json.pointer("/envelope/data/width")
+                .and_then(serde_json::Value::as_u64),
+            Some(640)
+        );
+        assert_eq!(
+            json.pointer("/envelope/data/data")
+                .and_then(serde_json::Value::as_str),
+            Some(IMAGE_CONTENT_PLACEHOLDER)
+        );
+        let (mut result, images) = drained.into_parts();
+        let [one] = images.as_slice() else {
+            panic!("expected one screenshot: {images:?}");
+        };
+        assert_eq!(one.mime_type, "image/png");
+        assert_eq!(one.data, "iVBORw==");
+        assert!(drain_tool_layer_extracted_images(&mut result.output).is_empty());
+        let mut vision = Vec::new();
+        split_tool_layer_for_harness(false, &mut vision, images);
+        assert_eq!(vision.len(), 1);
     }
 
     #[test]

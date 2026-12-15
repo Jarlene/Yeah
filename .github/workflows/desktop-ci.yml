@@ -1,0 +1,138 @@
+name: desktop-ci
+
+on:
+  pull_request:
+    paths:
+      - "crates/codegen/xai-grok-gui/**"
+      - ".grok/skills/desktop-computer-use/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/desktop-ci.yml"
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  compat:
+    name: compat-${{ matrix.platform }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            platform: macos
+            ct: [CT-001, CT-005, CT-006]
+          - runner: windows-2022
+            platform: windows
+            ct: [CT-002, CT-005, CT-006]
+          - runner: ubuntu-24.04
+            platform: linux-x11
+            ct: [CT-003, CT-005, CT-006]
+    env:
+      CARGO_TERM_COLOR: always
+      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-${{ matrix.platform }}
+      DESKTOP_CI_OUT_DIR: ${{ runner.temp }}/desktop-ci-${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build native Agent Desktop from the Grok workspace
+        run: cargo build --locked -p xai-grok-gui --bin agent-desktop
+      - name: Verify native desktop entry and embedded skill
+        shell: bash
+        run: |
+          desktop_bin=target/debug/agent-desktop
+          if [[ "$RUNNER_OS" == Windows ]]; then desktop_bin+=.exe; fi
+          "$desktop_bin" version
+          "$desktop_bin" skills get platform
+      - name: Matrix expansion and CT assignment
+        shell: bash
+        run: bash crates/codegen/xai-grok-gui/scripts/desktop/ci matrix
+      - name: Environment isolation
+        shell: bash
+        run: bash crates/codegen/xai-grok-gui/scripts/desktop/ci env-isolation
+      - name: Start X11 server (linux)
+        if: matrix.platform == 'linux-x11'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          echo "DISPLAY=:99" >> "$GITHUB_ENV"
+          Xvfb :99 -screen 0 1280x800x24 &
+      - name: Compatibility checks ${{ matrix.ct }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for ct in ${{ join(matrix.ct, ' ') }}; do
+            bash crates/codegen/xai-grok-gui/scripts/desktop/ci ct "$ct"
+          done
+      - name: Upload compatibility evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ci-${{ matrix.platform }}
+          path: |
+            ${{ runner.temp }}/desktop-ci-${{ matrix.platform }}/*.log
+            ${{ runner.temp }}/grok-desktop-${{ matrix.platform }}/**
+          if-no-files-found: warn
+
+  wayland:
+    name: compat-linux-wayland
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: always
+      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-linux-wayland
+      DESKTOP_CI_OUT_DIR: ${{ runner.temp }}/desktop-ci-linux-wayland
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install headless Wayland
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y weston
+      - name: Start weston headless
+        shell: bash
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 0700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless-backend.so --socket=wayland-ci &
+          sleep 2
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "WAYLAND_DISPLAY=wayland-ci" >> "$GITHUB_ENV"
+      - name: Matrix expansion and CT assignment
+        shell: bash
+        run: bash crates/codegen/xai-grok-gui/scripts/desktop/ci matrix
+      - name: Wayland compatibility (CT-004)
+        shell: bash
+        run: bash crates/codegen/xai-grok-gui/scripts/desktop/ci ct CT-004
+      - name: Upload Wayland evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-ci-linux-wayland
+          path: ${{ runner.temp }}/desktop-ci-linux-wayland/*.log
+          if-no-files-found: warn
+
+  unknown-platform:
+    name: compat-unknown-platform
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_TERM_COLOR: always
+      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-unknown
+      DESKTOP_CI_OUT_DIR: ${{ runner.temp }}/desktop-ci-unknown
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Non-ASCII path and ISO-8601 (CT-006)
+        shell: bash
+        run: bash crates/codegen/xai-grok-gui/scripts/desktop/ci ct CT-006
+      - name: Matrix-external target is PLATFORM_NOT_SUPPORTED (CT-005)
+        shell: bash
+        run: bash crates/codegen/xai-grok-gui/scripts/desktop/ci ct CT-005

@@ -22,6 +22,8 @@ pub mod attribution;
 
 pub mod bridge;
 pub mod computer;
+#[path = "../../xai-grok-gui/integration/tool.rs"]
+pub mod desktop;
 pub mod gitignore;
 pub mod implementations;
 pub mod mcp_elicitation;

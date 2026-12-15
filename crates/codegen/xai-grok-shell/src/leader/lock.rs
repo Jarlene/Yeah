@@ -9,6 +9,9 @@ pub use xai_grok_file_lock::{LockError, SLOT_DIR_ENV};
 use crate::util::grok_home::grok_home;
 
 const LEADER_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const DESKTOP_SOCKET_SUFFIX: &str = "-desktop";
+const LEGACY_JAZ_SOCKET_SUFFIXES: [&str; 4] = ["-jaz1", "-jaz2", "-jaz3", "-jaz4"];
+const JAZ_SOCKET_SUFFIX: &str = "-jaz5";
 
 /// Compute a short hash suffix from a WS URL for differentiating leader instances.
 /// Returns empty string for the default/production URL.
@@ -51,56 +54,82 @@ fn lock_path_for_socket(socket: &Path) -> PathBuf {
     socket.with_extension("lock")
 }
 
-/// Resolve the socket path: the explicit override wins, else the WS-URL-derived default under `root`.
-/// Pure (the override is passed in) so it is unit-testable without touching process env.
-fn resolve_socket_path(override_socket: Option<PathBuf>, root: &Path, ws_url: &str) -> PathBuf {
-    override_socket.unwrap_or_else(|| socket_path_for_ws_url_in(root, ws_url))
-}
-
-/// Resolve the lock path: the sibling `.lock` of the override socket if set, else the WS-URL-derived default under `root`.
-/// Pure (see [`resolve_socket_path`]).
-fn resolve_lock_path(override_socket: Option<PathBuf>, root: &Path, ws_url: &str) -> PathBuf {
-    match override_socket {
-        Some(socket) => lock_path_for_socket(&socket),
-        None => lock_path_for_ws_url_in(root, ws_url),
-    }
+/// A leader with the same release version may lack Jaz or the desktop tool pack.
+/// Keep default endpoints distinct for the native capabilities required by this build.
+fn resolve_socket_path(
+    override_socket: Option<PathBuf>,
+    root: &Path,
+    ws_url: &str,
+    native_desktop_tools: bool,
+) -> PathBuf {
+    override_socket.unwrap_or_else(|| {
+        let desktop = if native_desktop_tools {
+            DESKTOP_SOCKET_SUFFIX
+        } else {
+            ""
+        };
+        let suffix = compute_ws_url_suffix(ws_url);
+        root.join(format!("leader{desktop}{JAZ_SOCKET_SUFFIX}{suffix}.sock"))
+    })
 }
 
 pub fn lock_path_for_ws_url_in(root: &Path, ws_url: &str) -> PathBuf {
-    let suffix = compute_ws_url_suffix(ws_url);
-    root.join(format!("leader{}.lock", suffix))
+    lock_path_for_socket(&socket_path_for_ws_url_in(root, ws_url))
 }
 
 pub fn lock_path_for_ws_url(ws_url: &str) -> PathBuf {
-    resolve_lock_path(leader_socket_override(), &grok_home(), ws_url)
+    lock_path_for_socket(&socket_path_for_ws_url(ws_url))
 }
 
 pub fn socket_path_for_ws_url_in(root: &Path, ws_url: &str) -> PathBuf {
-    let suffix = compute_ws_url_suffix(ws_url);
-    root.join(format!("leader{}.sock", suffix))
+    resolve_socket_path(None, root, ws_url, xai_grok_tools::desktop::available())
 }
 
 pub fn socket_path_for_ws_url(ws_url: &str) -> PathBuf {
-    resolve_socket_path(leader_socket_override(), &grok_home(), ws_url)
+    resolve_socket_path(
+        leader_socket_override(),
+        &grok_home(),
+        ws_url,
+        xai_grok_tools::desktop::available(),
+    )
 }
 
 pub fn ws_url_suffix_from_paths(lock_path: &Path, socket_path: &Path) -> Option<String> {
     let lock_name = lock_path.file_name()?.to_str()?;
     let socket_name = socket_path.file_name()?.to_str()?;
-    let lock_suffix = lock_name
-        .strip_prefix("leader")?
-        .strip_suffix(".lock")?
-        .to_string();
-    let socket_suffix = socket_name
-        .strip_prefix("leader")?
-        .strip_suffix(".sock")?
-        .to_string();
-
-    if lock_suffix == socket_suffix {
-        Some(lock_suffix)
-    } else {
-        None
+    let lock_suffix = lock_name.strip_prefix("leader")?.strip_suffix(".lock")?;
+    let socket_suffix = socket_name.strip_prefix("leader")?.strip_suffix(".sock")?;
+    if lock_suffix != socket_suffix {
+        return None;
     }
+
+    // Leader discovery classifies an unreachable daemon from its files alone.
+    // Strip known runtime capabilities when what remains is a real relay suffix.
+    let relay = lock_suffix
+        .strip_prefix(DESKTOP_SOCKET_SUFFIX)
+        .unwrap_or(lock_suffix);
+    let relay = relay
+        .strip_prefix(JAZ_SOCKET_SUFFIX)
+        .or_else(|| {
+            LEGACY_JAZ_SOCKET_SUFFIXES
+                .iter()
+                .find_map(|suffix| relay.strip_prefix(suffix))
+        })
+        .unwrap_or(relay);
+    let is_relay_hash = relay.strip_prefix('-').is_some_and(|hash| {
+        hash.len() == 8
+            && hash
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    Some(
+        if relay.is_empty() || is_relay_hash {
+            relay
+        } else {
+            lock_suffix
+        }
+        .to_owned(),
+    )
 }
 
 /// Lock manager for the leader process using OS-level file locking (flock). The lock file serves two purposes: Exclusive lock indicates who is the leader (or who is spawning)
@@ -123,9 +152,10 @@ impl LeaderLock {
     /// Create a new LeaderLock using the default paths in grok home.
     /// If ws_url differs from the default production URL, a hash suffix is added to the lock and socket file names to differentiate leader instances.
     pub fn new(ws_url: &str) -> Self {
+        let sock_path = socket_path_for_ws_url(ws_url);
         Self {
-            lock_path: lock_path_for_ws_url(ws_url),
-            sock_path: socket_path_for_ws_url(ws_url),
+            lock_path: lock_path_for_socket(&sock_path),
+            sock_path,
             lock_file: None,
             slot: SlotPolicy::Guarded {
                 grace: DEFAULT_SLOT_GRACE,
@@ -291,15 +321,15 @@ mod tests {
     fn override_socket_path_wins_over_ws_url_derivation() {
         let root = Path::new("/home/u/.grok");
         let override_sock = PathBuf::from("/home/u/.grok/leader-branch.sock");
-
-        // With an override, the path is taken verbatim and the WS-URL suffix is ignored (a non-default ws_url would otherwise add a hash suffix)
-        assert_eq!(
-            resolve_socket_path(Some(override_sock.clone()), root, "wss://custom.example/ws"),
-            override_sock
+        let socket = resolve_socket_path(
+            Some(override_sock.clone()),
+            root,
+            "wss://custom.example/ws",
+            true,
         );
-        // The lock is the sibling `.lock`, NOT a ws-url-derived name.
+        assert_eq!(socket, override_sock);
         assert_eq!(
-            resolve_lock_path(Some(override_sock), root, "wss://custom.example/ws"),
+            lock_path_for_socket(&socket),
             PathBuf::from("/home/u/.grok/leader-branch.lock")
         );
     }
@@ -307,12 +337,63 @@ mod tests {
     #[test]
     fn no_override_falls_back_to_ws_url_derivation() {
         let root = Path::new("/home/u/.grok");
-        // The default (empty) ws_url yields bare leader.sock / leader.lock under root
+        let socket = resolve_socket_path(None, root, "", false);
+        assert_eq!(socket, root.join("leader-jaz5.sock"));
+        assert_eq!(lock_path_for_socket(&socket), root.join("leader-jaz5.lock"));
+    }
+
+    #[test]
+    fn jaz_default_socket_separates_desktop_builds_relays_and_older_leaders() {
+        let root = Path::new("/home/u/.grok");
+        let relay = "wss://custom.example/ws";
         assert_eq!(
-            resolve_socket_path(None, root, ""),
-            root.join("leader.sock")
+            resolve_socket_path(None, root, "", true),
+            root.join("leader-desktop-jaz5.sock")
         );
-        assert_eq!(resolve_lock_path(None, root, ""), root.join("leader.lock"));
+        let socket = resolve_socket_path(None, root, relay, true);
+        let relay_suffix = compute_ws_url_suffix(relay);
+        let suffix = format!("-desktop-jaz5{relay_suffix}");
+        assert_eq!(socket, root.join(format!("leader{suffix}.sock")));
+        assert_ne!(
+            socket,
+            root.join(format!("leader-desktop{relay_suffix}.sock"))
+        );
+        assert_ne!(socket, root.join(format!("leader{relay_suffix}.sock")));
+        assert_ne!(
+            socket,
+            root.join(format!("leader-desktop-jaz1{relay_suffix}.sock"))
+        );
+        assert_ne!(socket, resolve_socket_path(None, root, relay, false));
+        for marker in [
+            "",
+            "-desktop",
+            "-jaz1",
+            "-desktop-jaz1",
+            "-jaz2",
+            "-desktop-jaz2",
+            "-jaz3",
+            "-desktop-jaz3",
+            "-jaz4",
+            "-desktop-jaz4",
+            "-jaz5",
+            "-desktop-jaz5",
+        ] {
+            let production = root.join(format!("leader{marker}.sock"));
+            assert_eq!(
+                ws_url_suffix_from_paths(&lock_path_for_socket(&production), &production),
+                Some(String::new())
+            );
+            let relay_socket = root.join(format!("leader{marker}{relay_suffix}.sock"));
+            assert_eq!(
+                ws_url_suffix_from_paths(&lock_path_for_socket(&relay_socket), &relay_socket),
+                Some(relay_suffix.clone())
+            );
+        }
+        let override_socket = root.join("leader-jaz1-for-testing.sock");
+        assert_eq!(
+            ws_url_suffix_from_paths(&lock_path_for_socket(&override_socket), &override_socket),
+            Some("-jaz1-for-testing".into())
+        );
     }
 
     #[test]

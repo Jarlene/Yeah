@@ -742,6 +742,7 @@ pub fn extract_last_response_type(agent: &AgentView) -> String {
                     ToolCallBlock::IntegrationSearch(_) => Some("Tool search"),
                     ToolCallBlock::UseTool(_) => Some("Tool"),
                     ToolCallBlock::MemorySearch(_) => Some("Memory"),
+                    ToolCallBlock::Desktop(_) => Some("Computer use"),
                     ToolCallBlock::SentMessage(_) => Some("Message"),
                     ToolCallBlock::Skill(_) => Some("Skill"),
                     ToolCallBlock::Other(_) => Some("Tool"),

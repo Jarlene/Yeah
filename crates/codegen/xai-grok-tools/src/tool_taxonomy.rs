@@ -70,6 +70,7 @@ impl ToolKind {
             ToolKind::GoalUpdate => "Update Goal",
             ToolKind::Workflow => "Workflow",
             ToolKind::Feedback => "Feedback",
+            ToolKind::Desktop => "Desktop",
             ToolKind::Other => "Tool",
         }
     }
@@ -114,6 +115,7 @@ impl ToolKind {
             | ToolKind::GoalUpdate
             | ToolKind::Workflow
             | ToolKind::Feedback
+            | ToolKind::Desktop
             | ToolKind::Other => false,
         }
     }
@@ -310,6 +312,7 @@ mod tests {
                 ToolNamespace::Codex => ("codex", "Codex"),
                 ToolNamespace::OpenCode => ("opencode", "OpenCode"),
                 ToolNamespace::MCP => ("mcp", "MCP"),
+                ToolNamespace::Desktop => ("desktop", "Desktop"),
             }
         }
         for ns in ToolNamespace::iter() {

@@ -1220,6 +1220,28 @@ pub(crate) fn tool_id_eq(entry: &str, id: &str) -> bool {
 pub(crate) fn tool_id_matches(list: &[String], id: &str) -> bool {
     list.iter().any(|e| tool_id_eq(e, id))
 }
+fn grok_build_file_tool_slot(id: &str) -> Option<&'static [&'static str; 2]> {
+    const FILE_TOOL_SLOTS: &[[&str; 2]] = &[
+        ["GrokBuild:read_file", "GrokBuildHashline:hashline_read"],
+        [
+            "GrokBuild:search_replace",
+            "GrokBuildHashline:hashline_edit",
+        ],
+        ["GrokBuild:grep", "GrokBuildHashline:hashline_grep"],
+    ];
+    FILE_TOOL_SLOTS.iter().find(|slot| slot.contains(&id))
+}
+
+fn grok_build_tool_ids(config: &ToolServerConfig) -> Vec<&str> {
+    let mut ids = config
+        .tools
+        .iter()
+        .map(|tool| grok_build_file_tool_slot(&tool.id).map_or(tool.id.as_str(), |slot| slot[0]))
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    ids
+}
+
 impl AgentDefinition {
     /// Parse an agent definition from a Markdown file with YAML frontmatter.
     /// Frontmatter between `---` delimiters; the system prompt body follows.
@@ -1361,6 +1383,42 @@ impl AgentDefinition {
             Some(BuiltinAgentName::GrokBuildPlan | BuiltinAgentName::GrokBuildPlanNoSubagents)
         )
     }
+    pub(crate) fn supports_local_computer_use(&self) -> bool {
+        let variant = match self.builtin_name {
+            Some(variant) => variant,
+            None if self.is_inline_profile() => match self.name.parse() {
+                Ok(variant) => variant,
+                Err(_) => return false,
+            },
+            None => return false,
+        };
+        match variant {
+            BuiltinAgentName::GrokBuildOrchestrator => {}
+            BuiltinAgentName::GrokBuild
+            | BuiltinAgentName::GrokBuildConcise
+            | BuiltinAgentName::GrokBuildPlan
+            | BuiltinAgentName::GrokBuildPlanNoSubagents
+            | BuiltinAgentName::GrokBuildAskUser
+                if self.inject_default_tools => {}
+            _ => return false,
+        }
+        if self.builtin_name.is_some() {
+            return true;
+        }
+        // ACP and persisted profiles omit the trusted built-in identity. Use the
+        // declared native toolset to select the desktop default for these profiles.
+        let builtin = variant.definition();
+        if self.inject_default_tools != builtin.inject_default_tools
+            || self.user_message_template != builtin.user_message_template
+            || self.system_prompt != builtin.system_prompt
+        {
+            return false;
+        }
+        let ids = grok_build_tool_ids(&self.tool_config);
+        ids == grok_build_tool_ids(&builtin.tool_config)
+            || (variant == BuiltinAgentName::GrokBuild
+                && ids == grok_build_tool_ids(&default_agent_toolset()))
+    }
     /// True iff this agent's wire format is non-interchangeable with the stock harness.
     /// A client-supplied `_meta.agentProfile` must not override it.
     /// Strict iff bespoke system prompt, bespoke user-message template, or curated toolset (`!inject_default_tools`).
@@ -1379,19 +1437,8 @@ impl AgentDefinition {
         &mut self,
         file_tools: Vec<xai_grok_tools::registry::types::ToolConfig>,
     ) {
-        const FILE_TOOL_SLOTS: &[[&str; 2]] = &[
-            ["GrokBuild:read_file", "GrokBuildHashline:hashline_read"],
-            [
-                "GrokBuild:search_replace",
-                "GrokBuildHashline:hashline_edit",
-            ],
-            ["GrokBuild:grep", "GrokBuildHashline:hashline_grep"],
-        ];
         for tool in self.tool_config.tools.iter_mut() {
-            let Some(slot) = FILE_TOOL_SLOTS
-                .iter()
-                .find(|slot| slot.contains(&tool.id.as_str()))
-            else {
+            let Some(slot) = grok_build_file_tool_slot(&tool.id) else {
                 continue;
             };
             if let Some(replacement) = file_tools.iter().find(|ft| slot.contains(&ft.id.as_str())) {

@@ -23,7 +23,7 @@
 //! │  │   - Tracks session ownership for routing                 ││
 //! │  └────────────────────────┬────────────────────────────────┘│
 //! └───────────────────────────┼──────────────────────────────────┘
-//!                             │ IPC (Unix socket at ~/.grok/leader.sock)
+//!                             │ IPC (leader socket under ~/.grok)
 //!         ┌───────────────────┼───────────────────┐
 //!         ▼                   ▼                   ▼
 //! ┌───────────────┐   ┌───────────────┐   ┌───────────────┐
@@ -819,6 +819,12 @@ pub enum ConnectionError {
     #[error("Reconnection cancelled")]
     Cancelled,
     #[error(
+        "leader at {} does not support the current Jaz console. Choose a compatible --leader-socket, \
+         remove the socket override, or use --no-leader",
+        .0.display()
+    )]
+    MissingJazCapability(PathBuf),
+    #[error(
         "leader mode is unavailable under sandbox profile '{0}': the leader is a \
          separate, shared process this client cannot prove is confined by that \
          profile, so tools are not guaranteed to stay inside it. Disable the \
@@ -1328,9 +1334,12 @@ fn is_connect_level_failure(error: &ConnectionError) -> bool {
         ConnectionError::Timeout | ConnectionError::Client(ClientError::Connect(_, _))
     )
 }
-/// Policy refusals that can never succeed on reconnect retry (not zombie-evictable).
+/// A refusal that cannot succeed on reconnect retry, including incompatible live peers.
 fn is_terminal_refusal(error: &ConnectionError) -> bool {
-    matches!(error, ConnectionError::SandboxConfinement(_))
+    matches!(
+        error,
+        ConnectionError::SandboxConfinement(_) | ConnectionError::MissingJazCapability(_)
+    )
 }
 /// Evict a suspected zombie leader (holds the flock but is not connectable).
 /// SIGTERM, wait, then escalate to SIGKILL if it overran the grace window.
@@ -1412,6 +1421,7 @@ pub async fn connect_or_spawn(
                     drop(conn);
                     replacing_stale = true;
                 }
+                Err(e) if is_terminal_refusal(&e) => return Err(e),
                 Err(e) => {
                     debug!(error = %e, "Connection to existing socket failed");
                 }
@@ -1426,35 +1436,46 @@ pub async fn connect_or_spawn(
             Ok(true) => {
                 if crate::leader::transport::listener_is_ready(&sock_path)
                     && lock.read_pid().is_some_and(crate::util::is_process_alive)
-                    && let Ok(conn) =
-                        connect_to_leader(&sock_path, client_type, mode, capabilities.clone()).await
                 {
-                    if !should_evict_conn(&conn) {
-                        if let Err(e) = lock.release() {
-                            warn!(error = %e, "Failed to release lock after adopting leader");
+                    match connect_to_leader(&sock_path, client_type, mode, capabilities.clone())
+                        .await
+                    {
+                        Ok(conn) if !should_evict_conn(&conn) => {
+                            if let Err(e) = lock.release() {
+                                warn!(error = %e, "Failed to release lock after adopting leader");
+                            }
+                            let elapsed_ms = start.elapsed().as_millis() as u64;
+                            info!(
+                                elapsed_ms,
+                                "Adopted sibling-spawned leader after eviction race"
+                            );
+                            xai_grok_telemetry::unified_log::info(
+                                "leader.spawn.sibling_adopted",
+                                None,
+                                Some(serde_json::json!({
+                                    "leader_pid": lock.read_pid(),
+                                    "leader_version": conn
+                                        .registration()
+                                        .leader_binary_version
+                                        .as_deref(),
+                                    "client_version": CLIENT_LEADER_VERSION,
+                                    "elapsed_ms": elapsed_ms,
+                                })),
+                            );
+                            return Ok(conn);
                         }
-                        let elapsed_ms = start.elapsed().as_millis() as u64;
-                        info!(
-                            elapsed_ms,
-                            "Adopted sibling-spawned leader after eviction race"
-                        );
-                        xai_grok_telemetry::unified_log::info(
-                            "leader.spawn.sibling_adopted",
-                            None,
-                            Some(serde_json::json!({
-                                "leader_pid": lock.read_pid(),
-                                "leader_version": conn
-                                    .registration()
-                                    .leader_binary_version
-                                    .as_deref(),
-                                "client_version": CLIENT_LEADER_VERSION,
-                                "elapsed_ms": elapsed_ms,
-                            })),
-                        );
-                        return Ok(conn);
+                        Ok(conn) => {
+                            evict_leader(conn, &lock).await;
+                            replacing_stale = true;
+                        }
+                        Err(e) if is_terminal_refusal(&e) => {
+                            if let Err(error) = lock.release() {
+                                warn!(%error, "Failed to release lock for incompatible leader");
+                            }
+                            return Err(e);
+                        }
+                        Err(_) => {}
                     }
-                    evict_leader(conn, &lock).await;
-                    replacing_stale = true;
                 }
                 info!("Acquired lock, spawning leader subprocess");
                 if let Err(e) = lock.release() {
@@ -1691,6 +1712,17 @@ async fn connect_to_leader(
 ) -> Result<LeaderConnection, ConnectionError> {
     let client =
         LeaderClient::connect(sock_path.to_path_buf(), client_type, mode, capabilities).await?;
+    if !client
+        .registration()
+        .leader_capabilities
+        .as_ref()
+        .is_some_and(|caps| caps.jaz_console_v2)
+    {
+        client.cancel();
+        return Err(ConnectionError::MissingJazCapability(
+            sock_path.to_path_buf(),
+        ));
+    }
     Ok(LeaderConnection { client })
 }
 /// Wait for socket to appear and successfully connect.
@@ -1708,6 +1740,7 @@ pub(crate) async fn wait_for_socket_connectable(
         if crate::leader::transport::listener_is_ready(sock_path) {
             match connect_to_leader(sock_path, client_type, mode, capabilities.clone()).await {
                 Ok(conn) => return Ok(conn),
+                Err(e) if is_terminal_refusal(&e) => return Err(e),
                 Err(e) => {
                     debug!(error = %e, "Connection attempt failed, retrying");
                     last_error = Some(e);
@@ -2052,6 +2085,37 @@ mod tests {
             matches!(err, ConnectionError::Client(ClientError::Timeout(_))),
             "expected registration timeout, got {err:?}"
         );
+        fake.cancel();
+    }
+
+    #[tokio::test]
+    async fn same_version_leader_without_jaz_console_is_refused_and_left_running() {
+        let temp = TempDir::new().unwrap();
+        let socket = temp.path().join("pre-jaz.sock");
+        let mut caps = fake_caps(true, true);
+        caps.jaz_console_v2 = false;
+        let fake = spawn_fake_leader(
+            socket.clone(),
+            FakeLeaderBehavior::Normal {
+                versions: FakeVersions::current(),
+                caps,
+            },
+        )
+        .await;
+        let result = wait_for_socket_connectable(
+            &socket,
+            "test",
+            ClientMode::Stdio,
+            ClientCapabilities::default(),
+        )
+        .await;
+        let Err(error) = result else {
+            panic!("a leader without the current Jaz console must not be adopted");
+        };
+        assert!(is_terminal_refusal(&error));
+        assert!(!is_connect_level_failure(&error));
+        assert!(matches!(error, ConnectionError::MissingJazCapability(path) if path == socket));
+        assert!(transport::listener_is_ready(&socket));
         fake.cancel();
     }
     /// Reconnect attempts against a hung leader exhaust the bounded policy and publish `Failed`;

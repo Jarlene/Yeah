@@ -1,0 +1,25 @@
+[package]
+name = "xai-grok-jaz"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+description = "Stateful native Jaz agent with an Evcxr Rust console"
+
+[dependencies]
+async-trait = { workspace = true }
+crossbeam-channel = "0.5"
+dunce = { workspace = true }
+evcxr = "=0.21.1"
+flate2 = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tar = { workspace = true }
+tempfile = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["io-util", "process", "rt", "macros", "time"] }
+tokio-util = { workspace = true }
+xai-grok-sandbox = { path = "../xai-grok-sandbox", default-features = false }
+xai-tty-utils = { workspace = true }
+
+[lints]
+workspace = true

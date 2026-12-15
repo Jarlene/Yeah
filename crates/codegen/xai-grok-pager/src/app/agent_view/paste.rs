@@ -40,6 +40,7 @@ impl AgentView {
             return (InputOutcome::Unchanged, ClipboardTextInsertion::Empty);
         }
         let paste_text = if activate_bash
+            && !self.jaz_active
             && self.prompt_input_mode == super::PromptInputMode::Normal
             && self.prompt.text().is_empty()
         {

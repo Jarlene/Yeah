@@ -88,6 +88,7 @@ pub enum ToolInput {
     #[serde(alias = "SendAgentMessage")]
     SendSubagentMessage(SendSubagentMessageInput),
     SendFeedback(SendFeedbackInput),
+    Desktop(crate::desktop::DesktopInput),
     Lsp(LspToolInput),
     Monitor(crate::implementations::grok_build::monitor::types::MonitorInput),
     SchedulerCreate(crate::implementations::grok_build::scheduler::create::SchedulerCreateInput),

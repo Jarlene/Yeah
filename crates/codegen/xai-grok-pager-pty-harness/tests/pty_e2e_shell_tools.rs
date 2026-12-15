@@ -16,6 +16,8 @@ mod bash_mode_file_completion_shell_like;
 mod bash_mode_strips_redundant_session_cd_from_chrome;
 #[path = "pty_e2e/bash_mode_tab_completion_dropdown.rs"]
 mod bash_mode_tab_completion_dropdown;
+#[path = "pty_e2e/computer_use_tool.rs"]
+mod computer_use_tool;
 #[path = "pty_e2e/configured_bash_filename_arguments.rs"]
 mod configured_bash_filename_arguments;
 #[path = "pty_e2e/consent_gate_blocks_session_pty.rs"]
@@ -40,6 +42,8 @@ mod folder_trust_feature_off_shows_no_question;
 mod folder_trust_home_git_repo_subdir_keys_on_subdir;
 #[path = "pty_e2e/folder_trust_question_renders_and_accept_persists_grant.rs"]
 mod folder_trust_question_renders_and_accept_persists_grant;
+#[path = "pty_e2e/jaz_mode.rs"]
+mod jaz_mode;
 #[path = "pty_e2e/managed_policy_gate_refusal_reaches_real_terminal.rs"]
 mod managed_policy_gate_refusal_reaches_real_terminal;
 #[path = "pty_e2e/mcp_menu_loads_servers_in_non_project_dir.rs"]

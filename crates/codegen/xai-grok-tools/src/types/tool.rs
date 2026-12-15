@@ -39,6 +39,8 @@ pub enum ToolNamespace {
     OpenCode,
     #[serde(rename = "mcp", alias = "MCP")]
     MCP,
+    #[serde(rename = "desktop", alias = "Desktop")]
+    Desktop,
 }
 /// Categorizes what a tool does at a high level. Serializes as snake_case strings (e.g. `"read"`, `"list_dir"`,
 /// `"web_search"`). `Other` is the default for tools that don't fit neatly elsewhere, and the `#[serde(other)]` sink so
@@ -96,6 +98,8 @@ pub enum ToolKind {
     GoalUpdate,
     Workflow,
     Feedback,
+    /// Desktop control tools migrated from agent-desktop v1.4.0.
+    Desktop,
     #[serde(other)]
     Other,
 }

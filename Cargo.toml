@@ -5,7 +5,9 @@ async-openai = { git = "https://github.com/our-forks/async-openai.git", rev = "9
 
 [workspace]
 resolver = "2"
+exclude = ["crates/codegen/xai-grok-gui/third_party/agent-desktop"]
 members = [
+    "crates/codegen/xai-grok-gui/xtask",
     "crates/build/xai-proto-build",
     "crates/codegen/ptyctl",
     "crates/codegen/ptyctl-cli",
@@ -39,6 +41,8 @@ members = [
     "crates/codegen/xai-grok-file-lock",
     "crates/codegen/xai-grok-foreign-sessions",
     "crates/codegen/xai-grok-gboom",
+    # A glob entry lets Cargo honor the nested Agent Desktop workspace exclusion.
+    "crates/codegen/xai-grok-gu[i]",
     "crates/codegen/xai-grok-hooks",
     "crates/codegen/xai-grok-http",
     "crates/codegen/xai-grok-image",
@@ -47,6 +51,15 @@ members = [
     "crates/codegen/xai-grok-markdown",
     "crates/codegen/xai-grok-markdown-core",
     "crates/codegen/xai-grok-mcp",
+    "crates/codegen/xai-grok-gui/crates/xai-desktop-core",
+    "crates/codegen/xai-grok-gui/crates/xai-desktop-macos",
+    "crates/codegen/xai-grok-gui/crates/xai-desktop-platform",
+    "crates/codegen/xai-grok-gui/crates/xai-desktop-testkit",
+    "crates/codegen/xai-grok-gui/crates/xai-desktop-host",
+    "crates/codegen/xai-grok-gui/crates/xai-desktop-grok",
+    "crates/codegen/xai-grok-gui/benches/desktop",
+    "crates/codegen/xai-grok-gui/tests",
+    "crates/codegen/xai-grok-jaz",
     "crates/codegen/xai-grok-memory",
     "crates/codegen/xai-grok-mermaid",
     "crates/codegen/xai-grok-models",
@@ -357,6 +370,12 @@ xai-grok-login = { path = "crates/codegen/xai-grok-login" }
 xai-grok-markdown = { path = "crates/codegen/xai-grok-markdown" }
 xai-grok-markdown-core = { path = "crates/codegen/xai-grok-markdown-core" }
 xai-grok-mcp = { path = "crates/codegen/xai-grok-mcp" }
+xai-desktop-core = { path = "crates/codegen/xai-grok-gui/crates/xai-desktop-core" }
+xai-desktop-macos = { path = "crates/codegen/xai-grok-gui/crates/xai-desktop-macos" }
+xai-desktop-platform = { path = "crates/codegen/xai-grok-gui/crates/xai-desktop-platform" }
+xai-desktop-testkit = { path = "crates/codegen/xai-grok-gui/crates/xai-desktop-testkit" }
+xai-desktop-host = { path = "crates/codegen/xai-grok-gui/crates/xai-desktop-host" }
+xai-desktop-grok = { path = "crates/codegen/xai-grok-gui/crates/xai-desktop-grok" }
 xai-grok-memory = { path = "crates/codegen/xai-grok-memory" }
 xai-grok-mermaid = { path = "crates/codegen/xai-grok-mermaid" }
 xai-grok-models = { path = "crates/codegen/xai-grok-models" }

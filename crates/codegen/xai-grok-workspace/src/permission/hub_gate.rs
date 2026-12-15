@@ -107,7 +107,8 @@ fn requires_approval(access: &AccessKind) -> bool {
         | AccessKind::MCPTool { .. }
         | AccessKind::WebFetch(_)
         | AccessKind::AgentMessage { .. }
-        | AccessKind::Tool(_) => true,
+        | AccessKind::Tool(_)
+        | AccessKind::Desktop(_) => true,
     }
 }
 

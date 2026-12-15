@@ -247,6 +247,18 @@ pub struct LeaderCapabilities {
     /// `false` on leaders built without that support, which answer those commands with a `ControlError`.
     #[serde(default)]
     pub cursor_worker: bool,
+    /// Whether this build implements the Evcxr Jaz runtime.
+    #[serde(default)]
+    pub jaz_v2: bool,
+    /// Whether this leader embeds Rust library sources for Jaz.
+    #[serde(default)]
+    pub jaz_bundled_rust_src: bool,
+    /// Whether this leader supports typed captures and interactive Jaz modes.
+    #[serde(default)]
+    pub jaz_console_v1: bool,
+    /// Whether Jaz can recover from a length-limited model response.
+    #[serde(default)]
+    pub jaz_console_v2: bool,
 }
 
 /// Prefix of the `last_error` a `stopped_link_required` door reports: the worker crate's
@@ -831,6 +843,10 @@ mod tests {
                 workspace_exposure: true,
                 relaunch_v1: true,
                 cursor_worker: true,
+                jaz_v2: true,
+                jaz_bundled_rust_src: true,
+                jaz_console_v1: true,
+                jaz_console_v2: true,
             }),
         };
 
@@ -850,9 +866,33 @@ mod tests {
                     workspace_exposure: true,
                     relaunch_v1: true,
                     cursor_worker: true,
+                    jaz_v2: true,
+                    jaz_bundled_rust_src: true,
+                    jaz_console_v1: true,
+                    jaz_console_v2: true,
                 }),
             } if profile_formats == vec![ProfileArtifactFormat::Svg]
         ));
+    }
+
+    #[test]
+    fn older_leader_capabilities_default_to_no_evcxr_jaz() {
+        for json in [
+            r#"{"control_v1":true}"#,
+            r#"{"control_v1":true,"jaz_v1":true}"#,
+        ] {
+            let caps: LeaderCapabilities = serde_json::from_str(json).unwrap();
+            assert!(caps.control_v1);
+            assert!(!caps.jaz_v2);
+        }
+        let evcxr: LeaderCapabilities = serde_json::from_str(r#"{"jaz_v2":true}"#).unwrap();
+        assert!(evcxr.jaz_v2);
+        assert!(!evcxr.jaz_bundled_rust_src);
+        assert!(!evcxr.jaz_console_v1);
+        let console: LeaderCapabilities =
+            serde_json::from_str(r#"{"jaz_console_v1":true}"#).unwrap();
+        assert!(console.jaz_console_v1);
+        assert!(!console.jaz_console_v2);
     }
 
     #[test]

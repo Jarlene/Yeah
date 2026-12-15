@@ -23,6 +23,63 @@ pub enum AccessKind {
     /// scheduler, workflow, generation, deploy, feedback, browser, anything unclassified), named by
     /// its tool id. No grant scope covers it: every call prompts.
     Tool(String),
+    /// A native desktop computer-use access, classified by the frozen contract
+    /// (`xai-desktop-core::policy`). Desktop tools never fall back to `Tool`.
+    Desktop(DesktopAccessKind),
+}
+
+/// Native desktop access classes. Mirrors `xai-desktop-core`'s `AccessClass`
+/// and `nodes/03-方案设计-48b5a91a/02-接口与契约设计.md` §8.1.2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopAccessKind {
+    Observe,
+    Act,
+    Headed,
+    Launch,
+    Clipboard,
+    Screenshot,
+    Session,
+    Sandbox,
+    Batch,
+}
+
+impl DesktopAccessKind {
+    pub const ALL: [Self; 9] = [
+        Self::Observe,
+        Self::Act,
+        Self::Headed,
+        Self::Launch,
+        Self::Clipboard,
+        Self::Screenshot,
+        Self::Session,
+        Self::Sandbox,
+        Self::Batch,
+    ];
+
+    /// Default prompt policy from the frozen mapping table (§8.1.2). A
+    /// `Session` observation is audited rather than prompted; every other
+    /// class asks.
+    pub fn default_prompt_policy(self) -> PromptPolicy {
+        match self {
+            Self::Session => PromptPolicy::Auto,
+            _ => PromptPolicy::Ask,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Observe => "observe",
+            Self::Act => "act",
+            Self::Headed => "headed",
+            Self::Launch => "launch",
+            Self::Clipboard => "clipboard",
+            Self::Screenshot => "screenshot",
+            Self::Session => "session",
+            Self::Sandbox => "sandbox",
+            Self::Batch => "batch",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +202,39 @@ pub enum ToolFilter {
     WebSearch,
     #[serde(rename = "agent_message", alias = "agentmessage")]
     AgentMessage,
+    Desktop(DesktopFilter),
+}
+
+/// Desktop-only rule filters (§8.1.2). `Core` matches only the fifteen core
+/// tools; `Access(Headed)` matches every tool that can take the headed path,
+/// including conditional ones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum DesktopFilter {
+    #[default]
+    Any,
+    Access(DesktopAccessKind),
+    Tool(String),
+    Group(String),
+    Core,
+}
+
+impl DesktopFilter {
+    pub fn matches(
+        &self,
+        access: DesktopAccessKind,
+        tool: &str,
+        group: &str,
+        is_core: bool,
+    ) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Access(expected) => *expected == access,
+            Self::Tool(expected) => expected == tool,
+            Self::Group(expected) => expected == group,
+            Self::Core => is_core,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

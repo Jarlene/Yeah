@@ -1,0 +1,16 @@
+[package]
+name = "xai-desktop-testkit"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+xai-desktop-core.workspace = true
+xai-desktop-platform.workspace = true
+xai-tty-utils.workspace = true
+
+[dev-dependencies]
+dunce.workspace = true
+xai-desktop-host.workspace = true
