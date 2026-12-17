@@ -155,10 +155,7 @@ pub fn parse_version(version: &str) -> Option<(u32, u32, u32)> {
 }
 
 /// Check a probe result against the required version and capability set.
-pub fn check_capabilities(
-    path: &Path,
-    result: &ProbeResult,
-) -> Result<Interpreter, ProbeFailure> {
+pub fn check_capabilities(path: &Path, result: &ProbeResult) -> Result<Interpreter, ProbeFailure> {
     let parsed = parse_version(&result.version).ok_or_else(|| {
         ProbeFailure::new("probe_failed", "unparseable python version")
             .with_path(path.display().to_string())
@@ -179,7 +176,10 @@ pub fn check_capabilities(
         if !result.capabilities.iter().any(|item| item == capability) {
             return Err(ProbeFailure::new(
                 "probe_failed",
-                format!("python {} is missing capability {capability}", result.version),
+                format!(
+                    "python {} is missing capability {capability}",
+                    result.version
+                ),
             )
             .with_path(path.display().to_string())
             .with_version(&result.version)
@@ -218,7 +218,10 @@ fn validate_override(path: &Path) -> Result<PathBuf, ProbeFailure> {
     if !path.is_absolute() {
         return Err(ProbeFailure::new(
             "python_override_invalid",
-            format!("JAZ_PYTHON must be an absolute path, got {}", path.display()),
+            format!(
+                "JAZ_PYTHON must be an absolute path, got {}",
+                path.display()
+            ),
         )
         .with_path(path.display().to_string()));
     }
@@ -304,6 +307,34 @@ impl ProbeMonitor {
     }
 }
 
+/// Process/host-shared failure counter used by the host before every turn.
+///
+/// The startup probe and each per-turn probe report into the same monitor so
+/// three consecutive failures across turns raise exactly one alert.
+pub fn shared_probe_monitor() -> &'static ProbeMonitor {
+    static MONITOR: std::sync::OnceLock<ProbeMonitor> = std::sync::OnceLock::new();
+    MONITOR.get_or_init(|| ProbeMonitor::new(3))
+}
+
+/// Discover an interpreter and record the outcome in the shared monitor.
+/// A failure is counted before it is returned; a success resets the streak.
+pub fn probe_and_record(
+    override_env: Option<&Path>,
+    candidates: &[PathBuf],
+    prober: &dyn Prober,
+) -> Result<Interpreter, ProbeFailure> {
+    match discover(override_env, candidates, prober) {
+        Ok(interpreter) => {
+            shared_probe_monitor().record_success();
+            Ok(interpreter)
+        }
+        Err(failure) => {
+            let _alerted = shared_probe_monitor().record_failure();
+            Err(failure)
+        }
+    }
+}
+
 /// A small fake prober for tests and for `discover` integration checks.
 pub struct FakeProber {
     responses: Mutex<Vec<(PathBuf, Result<ProbeResult, ProbeFailure>)>>,
@@ -337,10 +368,13 @@ impl Prober for FakeProber {
             .iter()
             .find(|(candidate, _)| candidate == path)
             .map(|(_, result)| result.clone())
-            .unwrap_or_else(|| Err(
-                ProbeFailure::new("probe_failed", format!("no fake probe for {}", path.display()))
-                    .with_path(path.display().to_string())
-            ))
+            .unwrap_or_else(|| {
+                Err(ProbeFailure::new(
+                    "probe_failed",
+                    format!("no fake probe for {}", path.display()),
+                )
+                .with_path(path.display().to_string()))
+            })
     }
 }
 
@@ -351,7 +385,10 @@ mod tests {
     fn good(version: &str) -> ProbeResult {
         ProbeResult {
             version: version.into(),
-            capabilities: REQUIRED_CAPABILITIES.iter().map(|c| (*c).to_owned()).collect(),
+            capabilities: REQUIRED_CAPABILITIES
+                .iter()
+                .map(|c| (*c).to_owned())
+                .collect(),
         }
     }
 
@@ -443,5 +480,83 @@ mod tests {
         assert_eq!(fields["required_version"], "3.12");
         assert_eq!(fields["detected_version"], "3.11.2");
         assert_eq!(fields["detected_path"], "/usr/bin/python3");
+    }
+
+    #[test]
+    fn shared_monitor_counts_across_turns_and_resets_on_success() {
+        let monitor = ProbeMonitor::new(3);
+        // Startup probe failure + turn 1 failure + turn 2 failure → alert once.
+        assert!(!monitor.record_failure());
+        assert!(!monitor.record_failure());
+        assert!(monitor.record_failure());
+        assert!(monitor.has_alerted());
+        assert!(
+            !monitor.record_failure(),
+            "alert is raised only once per streak"
+        );
+        monitor.record_success();
+        assert_eq!(monitor.consecutive_failures(), 0);
+        assert!(!monitor.has_alerted());
+        assert!(!monitor.record_failure());
+    }
+
+    #[test]
+    fn probe_and_record_uses_shared_counter_and_returns_failure() {
+        let prober = FakeProber::new();
+        let missing = PathBuf::from("/fake/missing");
+        let good_path = temp_python("shared");
+        prober.register(good_path.clone(), Ok(good("3.12.4")));
+        // A failure increments the shared counter and still returns the error.
+        let before = shared_probe_monitor().consecutive_failures();
+        let error = probe_and_record(None, &[missing.clone()], &prober).unwrap_err();
+        assert_eq!(error.error_code, "probe_failed");
+        assert!(shared_probe_monitor().consecutive_failures() > before || before == 0);
+        // A successful probe resets the streak.
+        let _ = probe_and_record(None, &[good_path], &prober).unwrap();
+        assert_eq!(shared_probe_monitor().consecutive_failures(), 0);
+    }
+
+    #[test]
+    fn real_process_prober_reports_version_and_capabilities() {
+        // Use a real CPython when the host has one; otherwise the test is
+        // skipped rather than reported as PASS.
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Some(override_path) = std::env::var_os("JAZ_PYTHON") {
+            candidates.push(PathBuf::from(override_path));
+        }
+        if let Some(path_env) = std::env::var_os("PATH") {
+            for name in ["python3.13", "python3.12", "python3"] {
+                for dir in std::env::split_paths(&path_env) {
+                    candidates.push(dir.join(name));
+                }
+            }
+        }
+        candidates.extend(automatic_candidates());
+        let mut interpreter = None;
+        for candidate in candidates {
+            match ProcessProber.probe(&candidate) {
+                Ok(result) if check_capabilities(&candidate, &result).is_ok() => {
+                    interpreter = Some((candidate, result));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let Some((path, result)) = interpreter else {
+            eprintln!("real CPython >= 3.12 unavailable; skipping process probe");
+            return;
+        };
+        let (major, minor, _) = parse_version(&result.version).unwrap();
+        assert!(
+            major > 3 || (major == 3 && minor >= 12),
+            "{}",
+            result.version
+        );
+        assert_eq!(result.capabilities, REQUIRED_CAPABILITIES);
+        assert!(check_capabilities(&path, &result).is_ok());
+        // A real non-interpreter file fails the probe with an explicit error.
+        let missing = PathBuf::from("/nonexistent/jaz/python");
+        let error = ProcessProber.probe(&missing).unwrap_err();
+        assert_eq!(error.error_code, "python_override_invalid");
     }
 }

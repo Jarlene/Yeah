@@ -58,7 +58,10 @@ enum JazCommand<'a> {
 impl<'a> JazCommand<'a> {
     fn parse(input: &'a str) -> Self {
         let trimmed = input.trim();
-        if matches!(trimmed.split_whitespace().next(), Some("r" | "rust" | "prompt")) {
+        if matches!(
+            trimmed.split_whitespace().next(),
+            Some("r" | "rust" | "prompt")
+        ) {
             return Self::LegacyRemoved;
         }
         match trimmed {
@@ -73,8 +76,6 @@ impl<'a> JazCommand<'a> {
             "save off" => Self::Save(false),
             "help" | "code" => Self::Help,
             input if input.starts_with('?') => Self::Inspect(input[1..].trim()),
-            input if input == "inspect" => Self::Inspect("_"),
-            input if input.starts_with("inspect ") => Self::Inspect(input[8..].trim()),
             input => match input.split_once(char::is_whitespace) {
                 Some(("code", code)) => Self::Code(code.trim_start()),
                 Some(("load", id)) => Self::Load(id.trim()),
@@ -144,7 +145,7 @@ fn rust_identifier(name: &str) -> bool {
 const JAZ_HELP: &str = "**Jaz commands**\n\n\
 Send a task, or enter `name: type <- task` to capture a typed result. Types are \
 `any`, `bool`, `int`, `float`/`number`, `str`, `list`, `dict`, and `None`.\n\n\
-- `!` or `*` switches to Python input. `-` shows this help.\n\
+- `!` switches to Python input.\n\
 - `?name` inspects a Python variable. `?_` shows the latest task result, available as `jaz_last` in Python.\n\
 - `/jaz code <Python>` runs a Python cell. `/jaz vars` lists variables and types.\n\
 - `/jaz steps` shows the last turn's cells and observations.\n\
@@ -154,8 +155,28 @@ Send a task, or enter `name: type <- task` to capture a typed result. Types are 
 - `/jaz reset` clears the conversation, variables, and last turn.\n\
 - `/jaz exit` returns to Grok.";
 
-const JAZ_LEGACY_REMOVED: &str =
-    "Jaz prompt/rust subcommands are removed; use /jaz Python mode.";
+const JAZ_LEGACY_REMOVED: &str = "Jaz prompt/rust subcommands are removed; use /jaz Python mode.";
+
+const JAZ_MODE_ACTIVE: &str =
+    "**Jaz mode active**\n\nSend a task, use `!` to switch to Python, or type `/jaz help`.";
+
+/// `grokJazActive` value to send for a mode transition, or `None` when the
+/// transition stays on the same side of the Inactive boundary (SDD §3.2:
+/// only `Inactive ↔ active` sends the field; `Prompt ↔ Python` does not).
+fn grokjaz_meta_for_transition(before: JazMode, after: JazMode) -> Option<bool> {
+    let active = |mode: JazMode| mode != JazMode::Inactive;
+    (active(before) != active(after)).then(|| active(after))
+}
+
+/// A `/jaz` control command run while `Inactive` first activates `Prompt`
+/// (`grokJazActive=true`) before executing the task/code command.
+fn command_activates_from_inactive(mode: JazMode, command: &JazCommand<'_>) -> bool {
+    mode == JazMode::Inactive
+        && matches!(
+            command,
+            JazCommand::Open | JazCommand::Prompt(_) | JazCommand::Code(_)
+        )
+}
 
 type HostReply<T> = oneshot::Sender<Result<T, String>>;
 
@@ -217,7 +238,7 @@ struct JazSampling {
     conversation_id: String,
 }
 
-/// Result of applying the `!` / `?` / `*` / `-` input rules to one Jaz-mode line.
+/// Result of applying the `!` / `?` input rules to one Jaz-mode line.
 #[derive(Debug, PartialEq, Eq)]
 enum JazRoute<'a> {
     /// The mode changed; optionally tell the user, then run `command`.
@@ -228,11 +249,10 @@ enum JazRoute<'a> {
     },
     /// Run `command` without switching input mode.
     Run(JazCommand<'a>),
-    /// Show help without switching input mode.
-    Help,
 }
 
-/// §3.2.2 judgement order: `!` → `?` → Python-mode verbatim → `*` → `-` → prompt.
+/// SDD §3.2 `!` migration table: `!` → `?` → Python-mode verbatim → prompt.
+/// OPEN-01 (`*`/`-`) is frozen out of this iteration, so it is not routed.
 fn route_jaz_input<'a>(mode: JazMode, text: &'a str) -> JazRoute<'a> {
     let mut mode = mode;
     let mut input = text;
@@ -272,22 +292,6 @@ fn route_jaz_input<'a>(mode: JazMode, text: &'a str) -> JazRoute<'a> {
     if mode == JazMode::Python {
         return JazRoute::Run(JazCommand::Code(input));
     }
-    if let Some(after_star) = input.trim_start().strip_prefix('*') {
-        let body = after_star.trim();
-        let command = if body.is_empty() {
-            None
-        } else {
-            Some(JazCommand::Code(body))
-        };
-        return JazRoute::Switch {
-            mode: JazMode::Python,
-            notice: "**Jaz Python input mode**",
-            command,
-        };
-    }
-    if input.trim_start().strip_prefix('-').is_some() {
-        return JazRoute::Help;
-    }
     JazRoute::Run(JazCommand::Prompt(input))
 }
 
@@ -305,12 +309,13 @@ impl SessionActor {
     }
 
     async fn execute_jaz(&self, command: JazCommand<'_>) -> PromptTurnResult {
+        if command_activates_from_inactive(self.jaz.mode.get(), &command) {
+            self.transition_jaz_mode(JazMode::Prompt, JAZ_MODE_ACTIVE)
+                .await;
+        }
         let reply = match command {
             JazCommand::Open => {
-                return self.set_jaz_mode(
-                    JazMode::Prompt,
-                    "**Jaz mode active**\n\nSend a task, use `!` or `*` to switch to Python, or type `/jaz help`.",
-                ).await;
+                return ok_end_turn(0, None);
             }
             JazCommand::Exit => {
                 return self
@@ -459,19 +464,30 @@ impl SessionActor {
     }
 
     async fn set_jaz_mode(&self, mode: JazMode, message: &str) -> PromptTurnResult {
-        self.jaz.mode.set(mode);
-        let mut meta = serde_json::Map::new();
-        meta.insert(
-            crate::session::storage::HOST_TURN_META_KEY.into(),
-            Value::Bool(true),
-        );
-        meta.insert(
-            "grokJazActive".into(),
-            Value::Bool(mode != JazMode::Inactive),
-        );
-        self.send_slash_command_output_with_meta(message, Some(meta))
-            .await;
+        self.transition_jaz_mode(mode, message).await;
         ok_end_turn(0, None)
+    }
+
+    /// Apply a `JazMode` change. `grokJazActive` meta is attached only when
+    /// the transition crosses the Inactive boundary; otherwise the notice is
+    /// sent as a plain host-turn frame.
+    async fn transition_jaz_mode(&self, mode: JazMode, message: &str) {
+        let before = self.jaz.mode.replace(mode);
+        match grokjaz_meta_for_transition(before, mode) {
+            Some(active) => {
+                let mut meta = serde_json::Map::new();
+                meta.insert(
+                    crate::session::storage::HOST_TURN_META_KEY.into(),
+                    Value::Bool(true),
+                );
+                meta.insert("grokJazActive".into(), Value::Bool(active));
+                self.send_slash_command_output_with_meta(message, Some(meta))
+                    .await;
+            }
+            None => {
+                self.send_host_turn_slash_command_output(message).await;
+            }
+        }
     }
 
     pub(super) async fn execute_jaz_prompt(
@@ -493,10 +509,6 @@ impl SessionActor {
         }
         let text = lines.join("\n");
         let command = match route_jaz_input(self.jaz.mode.get(), &text) {
-            JazRoute::Help => {
-                self.send_host_turn_slash_command_output(JAZ_HELP).await;
-                return ok_end_turn(0, None);
-            }
             JazRoute::Run(command) => command,
             JazRoute::Switch {
                 mode,
@@ -894,28 +906,59 @@ mod tests {
             "prompt write a poem",
             "  prompt\tx",
         ] {
-            assert_eq!(JazCommand::parse(input), JazCommand::LegacyRemoved, "{input:?}");
+            assert_eq!(
+                JazCommand::parse(input),
+                JazCommand::LegacyRemoved,
+                "{input:?}"
+            );
         }
         // Non-first-token occurrences stay ordinary prompt text.
         assert_eq!(
             JazCommand::parse("analyze rust code"),
             JazCommand::Prompt("analyze rust code")
         );
-        assert_eq!(JazCommand::parse("write prompt"), JazCommand::Prompt("write prompt"));
-        assert_eq!(JazCommand::parse("explain r"), JazCommand::Prompt("explain r"));
+        assert_eq!(
+            JazCommand::parse("write prompt"),
+            JazCommand::Prompt("write prompt")
+        );
+        assert_eq!(
+            JazCommand::parse("explain r"),
+            JazCommand::Prompt("explain r")
+        );
     }
 
     #[test]
     fn python_commands_and_inspect_entries_parse() {
         assert_eq!(JazCommand::parse("?x"), JazCommand::Inspect("x"));
         assert_eq!(JazCommand::parse("?_"), JazCommand::Inspect("_"));
-        assert_eq!(JazCommand::parse("inspect"), JazCommand::Inspect("_"));
-        assert_eq!(JazCommand::parse("inspect x"), JazCommand::Inspect("x"));
         assert_eq!(JazCommand::parse("code x = 1"), JazCommand::Code("x = 1"));
         assert_eq!(JazCommand::parse("code"), JazCommand::Help);
         assert_eq!(JazCommand::parse("save on"), JazCommand::Save(true));
         assert_eq!(JazCommand::parse("save off"), JazCommand::Save(false));
         assert_eq!(JazCommand::parse("load abc 2"), JazCommand::Load("abc 2"));
+    }
+
+    #[test]
+    fn open_01_and_open_02_entries_are_frozen_out() {
+        // OPEN-02 `/ inspect` is not a Jaz subcommand: it falls through to task text.
+        assert_eq!(JazCommand::parse("inspect"), JazCommand::Prompt("inspect"));
+        assert_eq!(
+            JazCommand::parse("inspect x"),
+            JazCommand::Prompt("inspect x")
+        );
+        // OPEN-01 `*`/`-` are not routed: they stay plain prompt text in Prompt mode.
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "* 1+1"),
+            JazRoute::Run(JazCommand::Prompt("* 1+1"))
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "- help"),
+            JazRoute::Run(JazCommand::Prompt("- help"))
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "-"),
+            JazRoute::Run(JazCommand::Prompt("-"))
+        );
     }
 
     #[test]
@@ -980,27 +1023,8 @@ mod tests {
     }
 
     #[test]
-    fn star_and_dash_follow_prompt_mode_rules() {
-        assert_eq!(
-            route_jaz_input(JazMode::Prompt, "* 1+1"),
-            JazRoute::Switch {
-                mode: JazMode::Python,
-                notice: "**Jaz Python input mode**",
-                command: Some(JazCommand::Code("1+1")),
-            }
-        );
-        assert_eq!(
-            route_jaz_input(JazMode::Prompt, "*"),
-            JazRoute::Switch {
-                mode: JazMode::Python,
-                notice: "**Jaz Python input mode**",
-                command: None,
-            }
-        );
-        assert_eq!(route_jaz_input(JazMode::Prompt, "- help"), JazRoute::Help);
-        assert_eq!(route_jaz_input(JazMode::Prompt, "- unknown"), JazRoute::Help);
-        assert_eq!(route_jaz_input(JazMode::Prompt, "-"), JazRoute::Help);
-        // In Python mode `*`/`-`/whitespace are passed through verbatim.
+    fn python_mode_passes_input_verbatim_and_question_mark_inspects() {
+        // In Python mode whitespace and `*`/`-` are passed through verbatim.
         assert_eq!(
             route_jaz_input(JazMode::Python, "* x"),
             JazRoute::Run(JazCommand::Code("* x"))
@@ -1063,5 +1087,96 @@ mod tests {
             JAZ_LEGACY_REMOVED,
             "Jaz prompt/rust subcommands are removed; use /jaz Python mode."
         );
+    }
+
+    #[test]
+    fn grokjaz_active_meta_only_on_the_inactive_boundary() {
+        // Inactive → active sends true; active → Inactive sends false.
+        assert_eq!(
+            grokjaz_meta_for_transition(JazMode::Inactive, JazMode::Prompt),
+            Some(true)
+        );
+        assert_eq!(
+            grokjaz_meta_for_transition(JazMode::Inactive, JazMode::Python),
+            Some(true)
+        );
+        assert_eq!(
+            grokjaz_meta_for_transition(JazMode::Prompt, JazMode::Inactive),
+            Some(false)
+        );
+        assert_eq!(
+            grokjaz_meta_for_transition(JazMode::Python, JazMode::Inactive),
+            Some(false)
+        );
+        // Prompt ↔ Python never re-sends the field.
+        assert_eq!(
+            grokjaz_meta_for_transition(JazMode::Prompt, JazMode::Python),
+            None
+        );
+        assert_eq!(
+            grokjaz_meta_for_transition(JazMode::Python, JazMode::Prompt),
+            None
+        );
+        // Same-mode transitions are no-ops.
+        assert_eq!(
+            grokjaz_meta_for_transition(JazMode::Inactive, JazMode::Inactive),
+            None
+        );
+        assert_eq!(
+            grokjaz_meta_for_transition(JazMode::Prompt, JazMode::Prompt),
+            None
+        );
+        assert_eq!(
+            grokjaz_meta_for_transition(JazMode::Python, JazMode::Python),
+            None
+        );
+    }
+
+    #[test]
+    fn inactive_jaz_task_and_code_activate_prompt_first() {
+        for command in [
+            JazCommand::Open,
+            JazCommand::Prompt("explain this"),
+            JazCommand::Code("x = 1"),
+        ] {
+            assert!(
+                command_activates_from_inactive(JazMode::Inactive, &command),
+                "{command:?}"
+            );
+        }
+        // Control commands and inspect must not activate Jaz from Inactive.
+        for command in [
+            JazCommand::Variables,
+            JazCommand::Exit,
+            JazCommand::Help,
+            JazCommand::LegacyRemoved,
+            JazCommand::Inspect("x"),
+            JazCommand::Load(""),
+            JazCommand::Save(true),
+        ] {
+            assert!(
+                !command_activates_from_inactive(JazMode::Inactive, &command),
+                "{command:?}"
+            );
+        }
+        // Already-active modes keep their mode (no activation step).
+        assert!(!command_activates_from_inactive(
+            JazMode::Prompt,
+            &JazCommand::Prompt("x")
+        ));
+        assert!(!command_activates_from_inactive(
+            JazMode::Python,
+            &JazCommand::Code("x")
+        ));
+    }
+
+    #[test]
+    fn exit_clear_reset_and_open_messages_are_stable() {
+        assert!(JAZ_MODE_ACTIVE.contains("**Jaz mode active**"));
+        assert!(JAZ_MODE_ACTIVE.contains("`!`"));
+        assert!(JAZ_HELP.contains("Jaz conversation cleared") == false);
+        assert_eq!(JazCommand::parse("exit"), JazCommand::Exit);
+        assert_eq!(JazCommand::parse("clear"), JazCommand::Clear);
+        assert_eq!(JazCommand::parse("reset"), JazCommand::Reset);
     }
 }

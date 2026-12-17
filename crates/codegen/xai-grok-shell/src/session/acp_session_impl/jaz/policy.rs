@@ -155,7 +155,8 @@ impl PolicyResolver {
             (None, Some(b)) => positive_timeout(b)?,
             (None, None) => defaults.exec_timeout_ms,
         };
-        policy.allow_timeout_pragma = match (cli.allow_timeout_pragma, config.allow_timeout_pragma) {
+        policy.allow_timeout_pragma = match (cli.allow_timeout_pragma, config.allow_timeout_pragma)
+        {
             (Some(a), Some(b)) if a != b => {
                 return Err(ConfigError::Conflict {
                     key: "allow_timeout_pragma".into(),
@@ -194,7 +195,10 @@ impl PolicyResolver {
     /// Resolve a single key to its value and source (for diagnostics/logs).
     pub fn source_of(key: &str, cli: &CliPolicy, config: &ConfigPolicy) -> Source {
         let (has_cli, has_config) = match key {
-            "allowed_imports" => (cli.allowed_imports.is_some(), config.allowed_imports.is_some()),
+            "allowed_imports" => (
+                cli.allowed_imports.is_some(),
+                config.allowed_imports.is_some(),
+            ),
             "allowed_read_paths" => (
                 cli.allowed_read_paths.is_some(),
                 config.allowed_read_paths.is_some(),
@@ -207,7 +211,10 @@ impl PolicyResolver {
                 cli.allowed_attributes.is_some(),
                 config.allowed_attributes.is_some(),
             ),
-            "exec_timeout" => (cli.exec_timeout_ms.is_some(), config.exec_timeout_ms.is_some()),
+            "exec_timeout" => (
+                cli.exec_timeout_ms.is_some(),
+                config.exec_timeout_ms.is_some(),
+            ),
             "allow_timeout_pragma" => (
                 cli.allow_timeout_pragma.is_some(),
                 config.allow_timeout_pragma.is_some(),
@@ -225,6 +232,176 @@ impl PolicyResolver {
         } else {
             Source::Default
         }
+    }
+}
+
+impl CliPolicy {
+    /// Build startup overrides from CLI values where `None` means "absent".
+    pub fn from_values(values: &Value) -> Result<Self, ConfigError> {
+        let Some(obj) = values.as_object() else {
+            return Ok(Self::default());
+        };
+        let mut policy = Self::default();
+        if let Some(value) = obj.get("allowed_imports") {
+            policy.allowed_imports = Some(parse_string_list("allowed_imports", value)?);
+        }
+        if let Some(value) = obj.get("allowed_read_paths") {
+            policy.allowed_read_paths = Some(parse_string_list("allowed_read_paths", value)?);
+        }
+        if let Some(value) = obj.get("allowed_write_paths") {
+            policy.allowed_write_paths = Some(parse_string_list("allowed_write_paths", value)?);
+        }
+        if let Some(value) = obj.get("allowed_attributes") {
+            policy.allowed_attributes = Some(parse_string_list("allowed_attributes", value)?);
+        }
+        if let Some(value) = obj.get("exec_timeout") {
+            policy.exec_timeout_ms = Some(parse_u64("exec_timeout", value)?);
+        }
+        if let Some(value) = obj.get("allow_timeout_pragma") {
+            policy.allow_timeout_pragma =
+                Some(value.as_bool().ok_or_else(|| ConfigError::Invalid {
+                    key: "allow_timeout_pragma".into(),
+                    value: value.to_string(),
+                    reason: "expected boolean".into(),
+                })?);
+        }
+        if let Some(value) = obj.get("exec_memory_limit") {
+            policy.exec_memory_limit = Some(if value.is_null() {
+                None
+            } else {
+                Some(parse_u64("exec_memory_limit", value)?)
+            });
+        }
+        Ok(policy)
+    }
+}
+
+fn parse_string_list(key: &str, value: &Value) -> Result<Vec<String>, ConfigError> {
+    let Some(items) = value.as_array() else {
+        return Err(ConfigError::Invalid {
+            key: key.into(),
+            value: value.to_string(),
+            reason: "expected an array of strings".into(),
+        });
+    };
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| ConfigError::Invalid {
+                    key: key.into(),
+                    value: item.to_string(),
+                    reason: "expected a string".into(),
+                })
+        })
+        .collect()
+}
+
+fn parse_u64(key: &str, value: &Value) -> Result<u64, ConfigError> {
+    value.as_u64().ok_or_else(|| ConfigError::Invalid {
+        key: key.into(),
+        value: value.to_string(),
+        reason: "expected a non-negative integer".into(),
+    })
+}
+
+impl ConfigPolicy {
+    /// Parse the `[jaz]` security table from a real `config.toml` document.
+    pub fn from_toml_str(document: &str) -> Result<Self, ConfigError> {
+        let root: toml::Value = toml::from_str(document).map_err(|error| ConfigError::Invalid {
+            key: "config".into(),
+            value: document.to_string(),
+            reason: format!("invalid TOML: {error}"),
+        })?;
+        let jaz = root.get("jaz").and_then(|value| value.as_table());
+        let Some(table) = jaz else {
+            return Ok(Self::default());
+        };
+        let mut policy = Self::default();
+        for (key, field) in [
+            ("allowed_imports", &mut policy.allowed_imports),
+            ("allowed_read_paths", &mut policy.allowed_read_paths),
+            ("allowed_write_paths", &mut policy.allowed_write_paths),
+            ("allowed_attributes", &mut policy.allowed_attributes),
+        ] {
+            if let Some(value) = table.get(key) {
+                let Some(array) = value.as_array() else {
+                    return Err(ConfigError::Invalid {
+                        key: key.into(),
+                        value: value.to_string(),
+                        reason: "expected an array of strings".into(),
+                    });
+                };
+                let mut items = Vec::with_capacity(array.len());
+                for item in array {
+                    let Some(text) = item.as_str() else {
+                        return Err(ConfigError::Invalid {
+                            key: key.into(),
+                            value: item.to_string(),
+                            reason: "expected a string".into(),
+                        });
+                    };
+                    items.push(text.to_owned());
+                }
+                *field = Some(items);
+            }
+        }
+        if let Some(value) = table.get("exec_timeout") {
+            policy.exec_timeout_ms = Some(
+                value
+                    .as_integer()
+                    .and_then(|v| u64::try_from(v).ok())
+                    .ok_or_else(|| ConfigError::Invalid {
+                        key: "exec_timeout".into(),
+                        value: value.to_string(),
+                        reason: "expected a positive integer".into(),
+                    })?,
+            );
+        }
+        if let Some(value) = table.get("allow_timeout_pragma") {
+            policy.allow_timeout_pragma =
+                Some(value.as_bool().ok_or_else(|| ConfigError::Invalid {
+                    key: "allow_timeout_pragma".into(),
+                    value: value.to_string(),
+                    reason: "expected boolean".into(),
+                })?);
+        }
+        if let Some(value) = table.get("exec_memory_limit") {
+            policy.exec_memory_limit = Some(if value.is_str() && value.as_str() == Some("null") {
+                None
+            } else {
+                Some(
+                    value
+                        .as_integer()
+                        .and_then(|v| u64::try_from(v).ok())
+                        .ok_or_else(|| ConfigError::Invalid {
+                            key: "exec_memory_limit".into(),
+                            value: value.to_string(),
+                            reason: "expected an integer byte count or null".into(),
+                        })?,
+                )
+            });
+        }
+        Ok(policy)
+    }
+}
+
+impl PolicyResolver {
+    /// Resolve from a real TOML config document. Used at startup: an `Err`
+    /// refuses to start a Jaz worker and the message names the offending key.
+    pub fn resolve_from_toml(cli: &CliPolicy, document: &str) -> Result<JazPolicy, ConfigError> {
+        let config = ConfigPolicy::from_toml_str(document)?;
+        Self::resolve(cli, &config)
+    }
+
+    /// Resolve from a JSON object of CLI overrides and a TOML config document.
+    pub fn resolve_from_sources(
+        cli_values: &Value,
+        document: &str,
+    ) -> Result<JazPolicy, ConfigError> {
+        let cli = CliPolicy::from_values(cli_values)?;
+        Self::resolve_from_toml(&cli, document)
     }
 }
 
@@ -377,7 +554,12 @@ impl Default for MonitorAlertConfig {
     }
 }
 
-fn int_in_range(alert: &Map<String, Value>, key: &str, min: u64, max: u64) -> Result<Option<u64>, ConfigError> {
+fn int_in_range(
+    alert: &Map<String, Value>,
+    key: &str,
+    min: u64,
+    max: u64,
+) -> Result<Option<u64>, ConfigError> {
     let Some(value) = alert.get(key) else {
         return Ok(None);
     };
@@ -402,11 +584,13 @@ fn level(alert: &Map<String, Value>, key: &str) -> Result<Option<AlertLevel>, Co
     let Some(value) = alert.get(key) else {
         return Ok(None);
     };
-    AlertLevel::parse(value).map(Some).map_err(|reason| ConfigError::Invalid {
-        key: format!("jaz.monitor.alert.{key}"),
-        value: value.to_string(),
-        reason,
-    })
+    AlertLevel::parse(value)
+        .map(Some)
+        .map_err(|reason| ConfigError::Invalid {
+            key: format!("jaz.monitor.alert.{key}"),
+            value: value.to_string(),
+            reason,
+        })
 }
 
 impl MonitorAlertConfig {
@@ -536,7 +720,10 @@ mod tests {
         assert!(policy.allowed_imports.is_empty());
         assert_eq!(policy.exec_timeout_ms, defaults.exec_timeout_ms);
         assert_eq!(policy.snapshot_digest, defaults.snapshot_digest);
-        assert_eq!(PolicyResolver::source_of("exec_timeout", &no_cli(), &no_config()), Source::Default);
+        assert_eq!(
+            PolicyResolver::source_of("exec_timeout", &no_cli(), &no_config()),
+            Source::Default
+        );
     }
 
     #[test]
@@ -547,7 +734,10 @@ mod tests {
         };
         let policy = PolicyResolver::resolve(&cli, &no_config()).unwrap();
         assert_eq!(policy.exec_timeout_ms, 45_000);
-        assert_eq!(PolicyResolver::source_of("exec_timeout", &cli, &no_config()), Source::Cli);
+        assert_eq!(
+            PolicyResolver::source_of("exec_timeout", &cli, &no_config()),
+            Source::Cli
+        );
         assert_ne!(policy.snapshot_digest, JazPolicy::default().snapshot_digest);
 
         let config = ConfigPolicy {
@@ -556,7 +746,10 @@ mod tests {
         };
         let policy = PolicyResolver::resolve(&no_cli(), &config).unwrap();
         assert!(!policy.allow_timeout_pragma);
-        assert_eq!(PolicyResolver::source_of("allow_timeout_pragma", &no_cli(), &config), Source::Config);
+        assert_eq!(
+            PolicyResolver::source_of("allow_timeout_pragma", &no_cli(), &config),
+            Source::Config
+        );
     }
 
     #[test]
@@ -570,7 +763,10 @@ mod tests {
             ..Default::default()
         };
         let policy = PolicyResolver::resolve(&cli, &config).unwrap();
-        assert_eq!(policy.allowed_imports, vec!["json".to_owned(), "math".to_owned()]);
+        assert_eq!(
+            policy.allowed_imports,
+            vec!["json".to_owned(), "math".to_owned()]
+        );
     }
 
     #[test]
@@ -672,22 +868,36 @@ mod tests {
         let default_attrs = default_allowed_attributes();
 
         // cli [] + config absent → conflict
-        let cli = CliPolicy { allowed_attributes: empty(), ..Default::default() };
+        let cli = CliPolicy {
+            allowed_attributes: empty(),
+            ..Default::default()
+        };
         assert!(matches!(
             PolicyResolver::resolve(&cli, &no_config()),
             Err(ConfigError::Conflict { ref key, .. }) if key == "allowed_attributes"
         ));
-        assert!(PolicyResolver::resolve(&cli, &no_config()).unwrap_err().to_string().contains("allowed_attributes"));
+        assert!(
+            PolicyResolver::resolve(&cli, &no_config())
+                .unwrap_err()
+                .to_string()
+                .contains("allowed_attributes")
+        );
 
         // cli absent + config [] → conflict
-        let cfg = ConfigPolicy { allowed_attributes: empty(), ..Default::default() };
+        let cfg = ConfigPolicy {
+            allowed_attributes: empty(),
+            ..Default::default()
+        };
         assert!(matches!(
             PolicyResolver::resolve(&no_cli(), &cfg),
             Err(ConfigError::Conflict { ref key, .. }) if key == "allowed_attributes"
         ));
 
         // cli [] + config non-empty → conflict
-        let cfg = ConfigPolicy { allowed_attributes: custom(), ..Default::default() };
+        let cfg = ConfigPolicy {
+            allowed_attributes: custom(),
+            ..Default::default()
+        };
         assert!(matches!(
             PolicyResolver::resolve(&CliPolicy { allowed_attributes: empty(), ..Default::default() }, &cfg),
             Err(ConfigError::Conflict { ref key, .. }) if key == "allowed_attributes"
@@ -695,16 +905,27 @@ mod tests {
 
         // cli non-empty + config absent → cli wins
         let policy = PolicyResolver::resolve(
-            &CliPolicy { allowed_attributes: custom(), ..Default::default() },
+            &CliPolicy {
+                allowed_attributes: custom(),
+                ..Default::default()
+            },
             &no_config(),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(policy.allowed_attributes, vec!["len".to_owned()]);
 
         // cli [] + config [] → equivalent empty set
         let policy = PolicyResolver::resolve(
-            &CliPolicy { allowed_attributes: empty(), ..Default::default() },
-            &ConfigPolicy { allowed_attributes: empty(), ..Default::default() },
-        ).unwrap();
+            &CliPolicy {
+                allowed_attributes: empty(),
+                ..Default::default()
+            },
+            &ConfigPolicy {
+                allowed_attributes: empty(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(policy.allowed_attributes.is_empty());
 
         // both absent → default table
@@ -763,22 +984,104 @@ mod tests {
     fn monitor_alert_rejects_out_of_range_and_invalid_enums() {
         let error = MonitorAlertConfig::from_table(&json!({ "round_fail_streak": 0 })).unwrap_err();
         assert_eq!(error.key(), "jaz.monitor.alert.round_fail_streak");
-        let error = MonitorAlertConfig::from_table(&json!({ "success_rate_min": 1.5 })).unwrap_err();
+        let error =
+            MonitorAlertConfig::from_table(&json!({ "success_rate_min": 1.5 })).unwrap_err();
         assert_eq!(error.key(), "jaz.monitor.alert.success_rate_min");
         let error = MonitorAlertConfig::from_table(&json!({ "zombie_count_max": -1 })).unwrap_err();
         assert_eq!(error.key(), "jaz.monitor.alert.zombie_count_max");
         let error = MonitorAlertConfig::from_table(&json!({ "level.probe": "loud" })).unwrap_err();
         assert_eq!(error.key(), "jaz.monitor.alert.level.probe");
-        let error = MonitorAlertConfig::from_table(&json!({ "probe_fail_streak": "three" })).unwrap_err();
+        let error =
+            MonitorAlertConfig::from_table(&json!({ "probe_fail_streak": "three" })).unwrap_err();
         assert_eq!(error.key(), "jaz.monitor.alert.probe_fail_streak");
     }
 
     #[test]
     fn monitor_config_never_changes_policy_digest() {
         let policy = PolicyResolver::resolve(&no_cli(), &no_config()).unwrap();
-        let _monitor = MonitorAlertConfig::from_monitor_section(&json!({ "alert": { "worker_rss_mib": 512 } })).unwrap();
+        let _monitor = MonitorAlertConfig::from_monitor_section(
+            &json!({ "alert": { "worker_rss_mib": 512 } }),
+        )
+        .unwrap();
         let again = PolicyResolver::resolve(&no_cli(), &no_config()).unwrap();
         assert_eq!(policy.snapshot_digest, again.snapshot_digest);
         assert!(!policy.snapshot_digest.contains("rss"));
+    }
+
+    #[test]
+    fn toml_config_is_parsed_and_resolved_with_cli_overrides() {
+        let document = r#"
+[jaz]
+allowed_imports = ["math", "json"]
+allowed_read_paths = ["/tmp/jaz/*"]
+exec_timeout = 12000
+allow_timeout_pragma = false
+exec_memory_limit = 268435456
+"#;
+        let config = ConfigPolicy::from_toml_str(document).unwrap();
+        assert_eq!(
+            config.allowed_imports,
+            Some(vec!["math".into(), "json".into()])
+        );
+        assert_eq!(config.exec_timeout_ms, Some(12000));
+        assert_eq!(config.exec_memory_limit, Some(Some(268435456)));
+
+        // TOML values take effect when the CLI does not conflict with them.
+        let policy = PolicyResolver::resolve_from_sources(&json!({}), document).unwrap();
+        assert_eq!(policy.exec_timeout_ms, 12000);
+        assert_eq!(policy.exec_memory_limit, Some(268435456));
+        // A CLI override that disagrees with the config is refused at startup.
+        let conflict =
+            PolicyResolver::resolve_from_sources(&json!({ "exec_timeout": 15000 }), document)
+                .unwrap_err();
+        assert_eq!(conflict.key(), "exec_timeout");
+        // Matching CLI and TOML values are accepted and produce the same policy.
+        let same =
+            PolicyResolver::resolve_from_sources(&json!({ "exec_timeout": 12000 }), document)
+                .unwrap();
+        assert_eq!(same.snapshot_digest, policy.snapshot_digest);
+        assert!(!policy.allow_timeout_pragma);
+        assert_eq!(
+            policy.allowed_imports,
+            vec!["math".to_owned(), "json".to_owned()]
+        );
+        assert_eq!(policy.allowed_read_paths, vec!["/tmp/jaz/*".to_owned()]);
+        assert_eq!(policy.snapshot_digest, policy.compute_digest());
+        assert_ne!(policy.snapshot_digest, JazPolicy::default().snapshot_digest);
+    }
+
+    #[test]
+    fn startup_refuses_conflicting_cli_and_toml_before_worker() {
+        let document = r#"
+[jaz]
+allowed_imports = ["os"]
+"#;
+        let error =
+            PolicyResolver::resolve_from_sources(&json!({ "allowed_imports": ["json"] }), document)
+                .unwrap_err();
+        assert!(error.to_string().contains("allowed_imports"));
+        assert!(error.to_string().contains("cli"));
+        assert!(error.to_string().contains("config"));
+
+        // Explicit `[]` for allowed_attributes against the default table is a conflict.
+        let error = PolicyResolver::resolve_from_sources(&json!({ "allowed_attributes": [] }), "")
+            .unwrap_err();
+        assert_eq!(error.key(), "allowed_attributes");
+
+        // Invalid values are rejected, never silently downgraded.
+        let error =
+            PolicyResolver::resolve_from_sources(&json!({ "exec_timeout": 0 }), "").unwrap_err();
+        assert_eq!(error.key(), "exec_timeout");
+        let error = ConfigPolicy::from_toml_str("[jaz]\nexec_timeout = \"soon\"").unwrap_err();
+        assert_eq!(error.key(), "exec_timeout");
+    }
+
+    #[test]
+    fn absent_or_empty_toml_uses_policy_defaults() {
+        let policy = PolicyResolver::resolve_from_toml(&CliPolicy::default(), "").unwrap();
+        assert_eq!(policy.allowed_attributes, default_allowed_attributes());
+        let abs =
+            PolicyResolver::resolve_from_toml(&CliPolicy::default(), "[other]\nx = 1").unwrap();
+        assert_eq!(abs.snapshot_digest, policy.snapshot_digest);
     }
 }
