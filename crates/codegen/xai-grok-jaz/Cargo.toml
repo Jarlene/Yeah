@@ -18,6 +18,8 @@ tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["io-util", "process", "rt", "macros", "time"] }
 tokio-util = { workspace = true }
+tree-sitter = { workspace = true }
+tree-sitter-python = "0.25.0"
 xai-grok-sandbox = { path = "../xai-grok-sandbox", default-features = false }
 xai-tty-utils = { workspace = true }
 
