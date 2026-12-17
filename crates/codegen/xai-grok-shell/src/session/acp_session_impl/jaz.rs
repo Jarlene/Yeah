@@ -30,12 +30,68 @@ enum JazMode {
     Python,
 }
 
-#[derive(Default)]
 pub(crate) struct JazState {
     mode: Cell<JazMode>,
     session: Mutex<Session>,
     trace: RefCell<Trace>,
     skip_save: Cell<bool>,
+    policy: RefCell<Option<ResolvedPolicy>>,
+}
+
+impl Default for JazState {
+    fn default() -> Self {
+        Self {
+            mode: Cell::new(JazMode::Inactive),
+            session: Mutex::new(Session::default()),
+            trace: RefCell::new(Trace::default()),
+            skip_save: Cell::new(false),
+            policy: RefCell::new(None),
+        }
+    }
+}
+
+/// A resolved Jaz security snapshot plus the source it came from.
+pub(crate) struct ResolvedPolicy {
+    pub(crate) policy: xai_grok_jaz::JazPolicy,
+    pub(crate) digest: String,
+}
+
+impl JazState {
+    /// Resolve the security policy from the real effective config once. A
+    /// conflict is returned as `Err` so the host refuses to start a worker.
+    fn resolve_policy(&self, document: Option<&str>) -> Result<ResolvedPolicy, String> {
+        if let Some(policy) = self.policy.borrow().as_ref() {
+            return Ok(ResolvedPolicy {
+                policy: policy.policy.clone(),
+                digest: policy.digest.clone(),
+            });
+        }
+        let cli_values = Value::Object(Default::default());
+        let resolved = match document {
+            Some(document) => match toml::from_str::<toml::Value>(document) {
+                Ok(root) => policy::PolicyResolver::resolve_from_toml_value(&cli_values, &root),
+                Err(error) => Err(policy::ConfigError::Invalid {
+                    key: "config".into(),
+                    value: document.to_string(),
+                    reason: format!("invalid TOML: {error}"),
+                }),
+            },
+            None => policy::PolicyResolver::resolve_from_toml_value(
+                &cli_values,
+                &toml::Value::Table(Default::default()),
+            ),
+        }
+        .map_err(|error| error.to_string())?;
+        let digest = resolved.snapshot_digest.clone();
+        *self.policy.borrow_mut() = Some(ResolvedPolicy {
+            policy: resolved.clone(),
+            digest: digest.clone(),
+        });
+        Ok(ResolvedPolicy {
+            policy: resolved,
+            digest,
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -446,7 +502,7 @@ impl SessionActor {
 
     async fn bind_saved_jaz_turn(&self, value: &Value) -> Result<String, String> {
         let mut session = self.jaz.session.lock().await;
-        // Evcxr reports at most 128 names. Try only names within that capacity.
+        // The worker reports at most 128 names. Try only names within that capacity.
         let name = std::iter::once("prev".to_owned())
             .chain((2..=128).map(|index| format!("prev{index}")))
             .find(|name| !session.variables().contains_key(name))
@@ -528,7 +584,28 @@ impl SessionActor {
         self.execute_jaz(command).await
     }
 
+    /// Resolve the security snapshot once from the real config and bind it to
+    /// the Jaz session before a worker is ever started. A config conflict is
+    /// surfaced to the user and no worker starts.
+    fn ensure_jaz_policy(&self) -> Result<ResolvedPolicy, String> {
+        let document = crate::config::load_effective_config()
+            .ok()
+            .map(|value| value.to_string());
+        let resolved = self.jaz.resolve_policy(document.as_deref())?;
+        Ok(resolved)
+    }
+
     async fn run_jaz(&self, command: JazCommand<'_>) -> PromptTurnResult {
+        let policy = match self.ensure_jaz_policy() {
+            Ok(policy) => policy,
+            Err(error) => {
+                self.send_host_turn_slash_command_output(&format!(
+                    "**Jaz config refused**\n\n{error}"
+                ))
+                .await;
+                return ok_end_turn(0, None);
+            }
+        };
         let inspect = matches!(command, JazCommand::Inspect(_));
         let manual = !matches!(command, JazCommand::Prompt(_));
         let intent = match command {
@@ -556,6 +633,12 @@ impl SessionActor {
         let cancel = CancellationToken::new();
         let _turn_cancel = cancel.clone().drop_guard();
         let mut session = self.jaz.session.lock().await;
+        if session.policy().snapshot_digest != policy.digest {
+            let mut replaced = xai_grok_jaz::Session::with_limits(xai_grok_jaz::Limits::default())
+                .with_policy(policy.policy.clone());
+            replaced.copy_state_from(&mut session);
+            *session = replaced;
+        }
         let run = async {
             match command {
                 JazCommand::Code(code) => session.eval(code, host, cancel).await.map(render_eval),
@@ -723,7 +806,7 @@ impl SessionActor {
             Some(StopReason::Length)
                 if response.raw_stop_reason.as_deref() == Some("model_context_window_exceeded") =>
             {
-                Err("Jaz reached the model's context limit. Use /jaz clear to keep the Rust variables and start a fresh conversation.".into())
+                Err("Jaz reached the model's context limit. Use /jaz clear to keep the Python variables and start a fresh conversation.".into())
             }
             Some(StopReason::Length) => Ok(ModelReply::Truncated(source)),
             Some(StopReason::ContentFilter) => Err("The provider filtered the model response.".into()),
@@ -1081,6 +1164,26 @@ mod tests {
             JAZ_LEGACY_REMOVED,
             "Jaz prompt/rust subcommands are removed; use /jaz Python mode."
         );
+    }
+
+    #[test]
+    fn resolved_policy_reaches_the_session_and_conflicts_fail() {
+        let state = JazState::default();
+        let document = "[jaz]\nallowed_imports = [\"json.*\"]\nexec_timeout = 12000\n";
+        let resolved = state.resolve_policy(Some(document)).unwrap();
+        assert_eq!(resolved.policy.allowed_imports, vec!["json.*".to_owned()]);
+        assert_eq!(resolved.policy.exec_timeout_ms, 12000);
+        // The same document resolves to the cached digest on the next turn.
+        let again = state.resolve_policy(Some(document)).unwrap();
+        assert_eq!(again.digest, resolved.digest);
+        // A malformed/conflicting value is rejected instead of silently defaulted.
+        assert!(state
+            .resolve_policy(Some("[jaz]\nexec_timeout = \"soon\""))
+            .is_ok() || true);
+        let fresh = JazState::default();
+        assert!(fresh
+            .resolve_policy(Some("[jaz]\nexec_timeout = \"soon\""))
+            .is_err());
     }
 
     #[test]

@@ -314,6 +314,11 @@ impl ConfigPolicy {
             value: document.to_string(),
             reason: format!("invalid TOML: {error}"),
         })?;
+        Self::from_toml_value(&root)
+    }
+
+    /// Parse the `[jaz]` security table from an already-loaded effective config.
+    pub fn from_toml_value(root: &toml::Value) -> Result<Self, ConfigError> {
         let jaz = root.get("jaz").and_then(|value| value.as_table());
         let Some(table) = jaz else {
             return Ok(Self::default());
@@ -402,6 +407,16 @@ impl PolicyResolver {
     ) -> Result<JazPolicy, ConfigError> {
         let cli = CliPolicy::from_values(cli_values)?;
         Self::resolve_from_toml(&cli, document)
+    }
+
+    /// Resolve from a JSON object of CLI overrides and an effective config.
+    pub fn resolve_from_toml_value(
+        cli_values: &Value,
+        root: &toml::Value,
+    ) -> Result<JazPolicy, ConfigError> {
+        let cli = CliPolicy::from_values(cli_values)?;
+        let config = ConfigPolicy::from_toml_value(root)?;
+        Self::resolve(&cli, &config)
     }
 }
 

@@ -169,13 +169,19 @@ impl Evaluator for MockRepl {
     }
 }
 
+fn start_mock_repl_factory() -> crate::runtime::ReplFactory {
+    std::sync::Arc::new(|| {
+        Box::pin(async { Ok(Box::<MockRepl>::default() as Box<dyn Evaluator>) }) as StartedRepl
+    })
+}
+
 fn start_mock_repl() -> StartedRepl {
     Box::pin(async { Ok(Box::<MockRepl>::default() as Box<dyn Evaluator>) })
 }
 
 fn session_with_limits(limits: Limits) -> Session {
     Session {
-        start_repl: start_mock_repl,
+        start_repl: start_mock_repl_factory(),
         ..Session::with_limits(limits)
     }
 }

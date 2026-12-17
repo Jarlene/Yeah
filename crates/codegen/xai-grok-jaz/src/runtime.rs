@@ -76,10 +76,19 @@ impl Evaluator for Repl {
 
 pub(crate) type StartedRepl =
     Pin<Box<dyn Future<Output = Result<Box<dyn Evaluator>, Error>> + Send>>;
-pub(crate) type ReplFactory = fn() -> StartedRepl;
+pub(crate) type ReplFactory = std::sync::Arc<dyn Fn() -> StartedRepl + Send + Sync>;
 
-pub(crate) fn start_repl() -> StartedRepl {
-    Box::pin(async { Ok(Box::new(Repl::start().await?) as Box<dyn Evaluator>) })
+pub(crate) fn start_repl_with_policy(policy: crate::JazPolicy) -> ReplFactory {
+    std::sync::Arc::new(move || {
+        let policy = policy.clone();
+        Box::pin(async move {
+            Ok(Box::new(Repl::start_with_policy(policy).await?) as Box<dyn Evaluator>)
+        })
+    })
+}
+
+pub(crate) fn start_repl() -> ReplFactory {
+    start_repl_with_policy(crate::JazPolicy::default())
 }
 
 impl State {

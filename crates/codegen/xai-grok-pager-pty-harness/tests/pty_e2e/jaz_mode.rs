@@ -46,10 +46,10 @@ async fn verify_jaz_length_recovery(backend: &str, path: &str) {
         TASK,
         false,
         |endpoint| {
-            // The collected prefix is valid Rust, but its terminal event says it is incomplete.
+            // The collected prefix is valid Python, but its terminal event says it is incomplete.
             ScriptedResponse::output_limit(
                 endpoint,
-                r#"finish(concat!("JAZ_PREFIX_", "EXECUTED"));"#,
+                r#"finish("JAZ_PREFIX_" + "EXECUTED")"#,
                 "test-model",
             )
         },
@@ -65,7 +65,7 @@ async fn verify_jaz_length_recovery(backend: &str, path: &str) {
         &content,
         "second Jaz retry returns a complete cell",
         LIMIT_OBSERVATION,
-        r#"finish(concat!("JAZ_OUTPUT_RETRY_", "OK"));"#,
+        r#"finish("JAZ_OUTPUT_RETRY_" + "OK")"#,
         false,
     );
     submit(&mut harness, &format!("/jaz {TASK}"));
@@ -108,9 +108,9 @@ async fn jaz_console_captures_typed_results_and_keeps_scope_when_cleared() {
 
     let capture = expect_jaz_step(
         &content,
-        "capture a typed Rust value",
+        "capture a typed Python value",
         "JAZ_CAPTURE_LEAP_YEAR_DAYS",
-        "finish(366);",
+        "finish(366)",
         false,
     );
     submit(&mut harness, "days: int <- JAZ_CAPTURE_LEAP_YEAR_DAYS");
@@ -145,12 +145,12 @@ async fn jaz_console_captures_typed_results_and_keeps_scope_when_cleared() {
     assert!(harness.full_text().contains(r#""prev":"#));
 
     submit(&mut harness, "/jaz clear");
-    wait(&mut harness, "Rust variables are still available");
+    wait(&mut harness, "Python variables are still available");
     submit(&mut harness, "!");
-    wait(&mut harness, "Jaz Rust input mode");
+    wait(&mut harness, "Jaz Python input mode");
     submit(
         &mut harness,
-        r#"println!("JAZ_SCOPE_{}", days + jaz_last);"#,
+        r#"print("JAZ_SCOPE_", days + jaz_last)"#,
     );
     wait(&mut harness, "JAZ_SCOPE_732");
     submit(&mut harness, "!");
@@ -195,7 +195,7 @@ async fn jaz_mode_cancels_and_recovers_in_tui() {
         &content,
         "hold a Jaz model step at its terminal event",
         "JAZ_TEST_BLOCKED_STEP",
-        r#"finish(concat!("JAZ_CANCEL_", "SHOULD_NOT_COMPLETE"));"#,
+        r#"finish("JAZ_CANCEL_" + "SHOULD_NOT_COMPLETE")"#,
         true,
     );
     submit(&mut harness, "/jaz JAZ_TEST_BLOCKED_STEP");
@@ -221,7 +221,7 @@ async fn jaz_mode_cancels_and_recovers_in_tui() {
         &content,
         "new Jaz task after cancellation",
         "JAZ_TEST_RECOVERY_STEP",
-        r#"finish(concat!("JAZ_RECOVERY_", "RESULT"));"#,
+        r#"finish("JAZ_RECOVERY_" + "RESULT")"#,
         false,
     );
     submit(&mut harness, "/jaz JAZ_TEST_RECOVERY_STEP");
@@ -236,70 +236,24 @@ async fn jaz_mode_cancels_and_recovers_in_tui() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored"]
-async fn jaz_mode_uses_native_tool_permissions_and_keeps_chat_history_valid() {
-    const FILE_CONTENT: &str = "JAZ_NATIVE_TOOL_FILE_CONTENT\nold edit line\n";
-    const CHAT_PROMPT: &str = "JAZ_TEST_CHAT_AFTER_NATIVE_TOOL";
-    const CHAT_REPLY: &str = "JAZ_CHAT_AFTER_NATIVE_TOOL_OK";
-    const REJECT: &str = "No, reject";
+async fn jaz_mode_never_offers_tools_and_keeps_chat_history_valid() {
+    const CHAT_PROMPT: &str = "JAZ_TEST_CHAT_AFTER_PYTHON";
+    const CHAT_REPLY: &str = "JAZ_CHAT_AFTER_PYTHON_OK";
 
     let content = ContentController::start().await.expect("start content");
-    let fixture = content.home().join("jaz_fixture.txt");
-    std::fs::write(&fixture, FILE_CONTENT).expect("seed file for the native read tool");
     let mut harness = spawn_tui(&content, "--no-leader");
     start_session(&content, &mut harness);
 
-    let direct_read = format!(
-        r#"/jaz code println!("JAZ_DIRECT_FS_{{}}", if std::fs::read_to_string({:?}).is_err() {{ "DENIED" }} else {{ "ALLOWED" }});"#,
-        fixture.to_str().expect("UTF-8 test fixture path"),
-    );
-    submit(&mut harness, &direct_read);
-    wait(&mut harness, "JAZ_DIRECT_FS_DENIED");
-
-    submit(
-        &mut harness,
-        r##"/jaz code let tool_result: String = tool("read_file", r#"{"target_file":"jaz_fixture.txt"}"#); println!("{tool_result}");"##,
-    );
-    wait(&mut harness, "JAZ_NATIVE_TOOL_FILE_CONTENT");
+    // A Python cell is evaluated by the worker; the host never asks for approval.
+    submit(&mut harness, "/jaz code print('JAZ_PYTHON_READY', 1 + 1)");
+    wait(&mut harness, "JAZ_PYTHON_READY 2");
     assert!(harness.full_text().contains("Jaz code result"));
 
-    submit(
-        &mut harness,
-        r##"/jaz code tool("search_replace", r#"{"file_path":"jaz_fixture.txt","old_string":"old edit line","new_string":"unauthorized edit"}"#);"##,
-    );
-    harness
-        .wait_for_text(REJECT, TIMEOUT)
-        .expect("editing from Jaz prompts for regular Grok permission");
-    let reject_row = harness
-        .screen_contents()
-        .lines()
-        .find(|row| row.contains(REJECT))
-        .and_then(|row| {
-            row.split_whitespace()
-                .find_map(|value| value.parse::<usize>().ok())
-        })
-        .expect("permission reject option number");
-    assert!((1..=9).contains(&reject_row));
-    let navigation = format!("{}{}", "\x1b[A".repeat(9), "\x1b[B".repeat(reject_row - 1));
-    harness
-        .inject_keys(navigation.as_bytes())
-        .expect("select the reject permission option");
-    harness
-        .wait_until("reject option selected", TIMEOUT, |h| {
-            h.screen_contents()
-                .lines()
-                .any(|row| row.contains(REJECT) && (row.contains("(●)") || row.contains("(•)")))
-        })
-        .expect("the permission prompt highlights Reject");
-    harness.inject_keys(b"\r").expect("reject the file edit");
-    harness
-        .wait_for_text_absent(REJECT, TIMEOUT)
-        .expect("permission prompt closed");
-    assert_eq!(std::fs::read_to_string(fixture).unwrap(), FILE_CONTENT);
-    harness
-        .wait_for_turn_idle(TIMEOUT)
-        .expect("rejected Jaz turn completed");
+    // A tool call is not part of the Jaz surface.
+    submit(&mut harness, "/jaz code print('tool' in dir())");
+    wait(&mut harness, "False");
 
-    let normal = content.expect_agent_turn("ordinary chat after Jaz tools", CHAT_REPLY);
+    let normal = content.expect_agent_turn("ordinary chat after Jaz", CHAT_REPLY);
     submit(&mut harness, CHAT_PROMPT);
     wait(&mut harness, CHAT_REPLY);
     normal.assert_satisfied();
@@ -307,21 +261,17 @@ async fn jaz_mode_uses_native_tool_permissions_and_keeps_chat_history_valid() {
         .into_iter()
         .filter_map(|entry| entry.body.map(|body| body.to_string()))
         .find(|body| body.contains(CHAT_PROMPT))
-        .expect("ordinary Grok request after the Jaz tool call");
+        .expect("ordinary Grok request after Jaz");
     assert!(
         !request.contains(r#""role":"tool""#)
-            && !request.contains(r#""type":"function_call_output""#)
-            && !request.contains("JAZ_NATIVE_TOOL_FILE_CONTENT"),
-        "ordinary Grok request retained the Jaz tool result: {request}"
+            && !request.contains(r#""type":"function_call_output""#),
+        "ordinary Grok request retained a Jaz tool result: {request}"
     );
 }
 
 fn spawn_tui(content: &ContentController, leader_flag: &str) -> PtyHarness {
     let binary = pager_binary().expect("resolve pager binary");
-    let rust_sysroot = std::env::var_os("JAZ_TEST_RUST_SYSROOT");
-    let env = rust_sysroot
-        .as_deref()
-        .map(|sysroot| EnvOp::set_os("GROK_JAZ_RUST_SYSROOT".as_ref(), sysroot));
+    let env: [EnvOp; 0] = [];
     PtyHarness::spawn_with_content_env_ops_in_dir(
         &binary,
         DEFAULT_ROWS,
@@ -356,7 +306,7 @@ fn verify_jaz_session(content: &ContentController, harness: &mut PtyHarness) {
 
     submit(
         harness,
-        r#"/jaz code let seed = 41; println!("JAZ_USER_REPL_{}", "READY");"#,
+        r#"/jaz code seed = 41; print("JAZ_USER_REPL_READY")"#,
     );
     wait(harness, "JAZ_USER_REPL_READY");
 
@@ -364,33 +314,33 @@ fn verify_jaz_session(content: &ContentController, harness: &mut PtyHarness) {
         content,
         "inspect the user's variable",
         PROMPT,
-        r#"println!("JAZ_OBSERVATION_{}", seed);"#,
+        r#"print("JAZ_OBSERVATION_", seed)"#,
         true,
     );
     // Narrow the second response to the actual evaluated output. The preceding
     // model message uses an expression, so its source cannot match this marker.
     let second = expect_jaz_step(
         content,
-        "use the Rust observation",
+        "use the Python observation",
         OBSERVATION,
-        r##"let result: i32 = seed + 1; finish_json(&format!(r#"{{"calculated":{result}}}"#));"##,
+        r##"result = seed + 1; finish_json("{\"calculated\":" + str(result) + "}")"##,
         false,
     );
     submit(harness, PROMPT);
     // The model's terminal event is still held by the mock. Its source must
     // already be visible in the TUI and the cell must not have run yet.
     harness
-        .wait_for_text(r#"println!("JAZ_OBSERVATION_{}", seed);"#, TIMEOUT)
+        .wait_for_text(r#"print("JAZ_OBSERVATION_", seed)"#, TIMEOUT)
         .expect("model source displayed before the inference response completes");
     let writing = harness.full_text();
-    assert!(writing.contains("Jaz is writing Rust"));
+    assert!(writing.contains("Jaz is writing Python"));
     assert!(!writing.contains(OBSERVATION));
     for expectation in &first {
         expectation.release();
     }
     wait(harness, r#""calculated": 42"#);
     let transcript = harness.full_text();
-    assert!(transcript.contains("Jaz is running Rust"));
+    assert!(transcript.contains("Jaz is running Python"));
     assert!(transcript.contains("Jaz observation"));
     assert!(transcript.contains("Jaz result"));
     assert_step(&first);
@@ -399,7 +349,7 @@ fn verify_jaz_session(content: &ContentController, harness: &mut PtyHarness) {
     submit(harness, "/jaz vars");
     wait(harness, "Jaz variables");
     assert!(
-        harness.full_text().contains(r#""result": "i32""#),
+        harness.full_text().contains(r#""result": "int""#),
         "Jaz did not keep the model's variable in the shared REPL\n{}",
         harness.full_text()
     );

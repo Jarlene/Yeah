@@ -735,3 +735,40 @@ mod override_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod session_policy_tests {
+    use super::*;
+    use crate::python_policy::JazPolicy;
+    use crate::python_runtime::{ProcessProber, automatic_candidates, discover};
+    use crate::NoopHost;
+    use tokio_util::sync::CancellationToken;
+
+    #[tokio::test]
+    async fn session_with_policy_reaches_the_real_worker() {
+        if discover(None, &automatic_candidates(), &ProcessProber).is_err() {
+            eprintln!("no CPython >= 3.12 on host; skipping session policy e2e");
+            return;
+        }
+        let policy = JazPolicy {
+            allowed_imports: vec!["json.*".into()],
+            ..JazPolicy::default()
+        };
+        let mut session = crate::Session::default().with_policy(policy);
+        assert_eq!(session.policy().allowed_imports, vec!["json.*".to_owned()]);
+        let host = Arc::new(NoopHost);
+        let value = session
+            .eval("import json.decoder\njson.decoder.__name__", host.clone(), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(value.value, serde_json::json!("json.decoder"));
+        let blocked = session
+            .eval("import math", host, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert!(
+            blocked.to_string().contains("ImportDenied") || blocked.to_string().contains("PolicyDenied"),
+            "{blocked}"
+        );
+    }
+}
