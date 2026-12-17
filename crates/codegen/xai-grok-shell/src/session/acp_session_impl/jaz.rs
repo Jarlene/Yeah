@@ -2,6 +2,10 @@
 
 #[path = "jaz/archive.rs"]
 mod archive;
+#[path = "jaz/contract.rs"]
+pub(super) mod contract;
+#[path = "jaz/policy.rs"]
+pub(super) mod policy;
 #[path = "jaz/trace.rs"]
 mod trace;
 
@@ -14,17 +18,16 @@ use xai_grok_jaz::{
     Evaluation, Event, Host, Message, ModelReply, Role, Session, ToolSpec, ValueType,
 };
 use xai_grok_sampling_types::{LengthPolicy, SamplingError, StopReason};
-use xai_grok_tools::types::tool::ToolKind;
 
 use super::*;
 use trace::Trace;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum JazMode {
     #[default]
     Inactive,
     Prompt,
-    Rust,
+    Python,
 }
 
 #[derive(Default)]
@@ -39,8 +42,7 @@ pub(crate) struct JazState {
 enum JazCommand<'a> {
     Open,
     Exit,
-    RustMode,
-    PromptMode,
+    LegacyRemoved,
     Variables,
     Clear,
     Reset,
@@ -55,11 +57,13 @@ enum JazCommand<'a> {
 
 impl<'a> JazCommand<'a> {
     fn parse(input: &'a str) -> Self {
-        match input.trim() {
+        let trimmed = input.trim();
+        if matches!(trimmed.split_whitespace().next(), Some("r" | "rust" | "prompt")) {
+            return Self::LegacyRemoved;
+        }
+        match trimmed {
             "" => Self::Open,
             "exit" => Self::Exit,
-            "rust" => Self::RustMode,
-            "prompt" => Self::PromptMode,
             "vars" => Self::Variables,
             "clear" => Self::Clear,
             "reset" => Self::Reset,
@@ -69,6 +73,8 @@ impl<'a> JazCommand<'a> {
             "save off" => Self::Save(false),
             "help" | "code" => Self::Help,
             input if input.starts_with('?') => Self::Inspect(input[1..].trim()),
+            input if input == "inspect" => Self::Inspect("_"),
+            input if input.starts_with("inspect ") => Self::Inspect(input[8..].trim()),
             input => match input.split_once(char::is_whitespace) {
                 Some(("code", code)) => Self::Code(code.trim_start()),
                 Some(("load", id)) => Self::Load(id.trim()),
@@ -108,10 +114,10 @@ impl<'a> PromptCapture<'a> {
             "str" | "String" => ValueType::String,
             "list" | "Vec" | "array" => ValueType::Array,
             "dict" | "BTreeMap" | "object" => ValueType::Object,
-            "()" | "null" => ValueType::Null,
+            "None" | "null" | "()" => ValueType::Null,
             other => {
                 return Err(format!(
-                    "Unsupported Jaz result type `{other}`. Use `/jaz help` for supported types."
+                    "Unsupported Jaz result type `{other}`. Use `any`, `bool`, `int`, `float`/`number`, `str`, `list`, `dict`, or `None`."
                 ));
             }
         };
@@ -137,16 +143,19 @@ fn rust_identifier(name: &str) -> bool {
 
 const JAZ_HELP: &str = "**Jaz commands**\n\n\
 Send a task, or enter `name: type <- task` to capture a typed result. Types are \
-`any`, `bool`, `int`, `number`, `String`, `Vec`, `BTreeMap`, and `()`.\n\n\
-- `!` switches between prompt and Rust input. You can also use `/jaz rust` and `/jaz prompt`.\n\
-- `?name` inspects a Rust variable. `?_` shows the latest task result, available as `jaz_last` in Rust.\n\
-- `/jaz code <Rust>` runs a Rust cell. `/jaz vars` lists variables and types.\n\
+`any`, `bool`, `int`, `float`/`number`, `str`, `list`, `dict`, and `None`.\n\n\
+- `!` or `*` switches to Python input. `-` shows this help.\n\
+- `?name` inspects a Python variable. `?_` shows the latest task result, available as `jaz_last` in Python.\n\
+- `/jaz code <Python>` runs a Python cell. `/jaz vars` lists variables and types.\n\
 - `/jaz steps` shows the last turn's cells and observations.\n\
 - `/jaz load [session-id [turn]]` lists or opens saved Jaz turns.\n\
 - `/jaz save on|off` controls saving future Jaz turns in this session.\n\
-- `/jaz clear` starts a fresh conversation and keeps live Rust variables.\n\
+- `/jaz clear` starts a fresh conversation and keeps live Python variables.\n\
 - `/jaz reset` clears the conversation, variables, and last turn.\n\
 - `/jaz exit` returns to Grok.";
+
+const JAZ_LEGACY_REMOVED: &str =
+    "Jaz prompt/rust subcommands are removed; use /jaz Python mode.";
 
 type HostReply<T> = oneshot::Sender<Result<T, String>>;
 
@@ -208,6 +217,80 @@ struct JazSampling {
     conversation_id: String,
 }
 
+/// Result of applying the `!` / `?` / `*` / `-` input rules to one Jaz-mode line.
+#[derive(Debug, PartialEq, Eq)]
+enum JazRoute<'a> {
+    /// The mode changed; optionally tell the user, then run `command`.
+    Switch {
+        mode: JazMode,
+        notice: &'static str,
+        command: Option<JazCommand<'a>>,
+    },
+    /// Run `command` without switching input mode.
+    Run(JazCommand<'a>),
+    /// Show help without switching input mode.
+    Help,
+}
+
+/// §3.2.2 judgement order: `!` → `?` → Python-mode verbatim → `*` → `-` → prompt.
+fn route_jaz_input<'a>(mode: JazMode, text: &'a str) -> JazRoute<'a> {
+    let mut mode = mode;
+    let mut input = text;
+    if let Some(after_toggle) = text.trim_start().strip_prefix('!') {
+        mode = match mode {
+            JazMode::Python => JazMode::Prompt,
+            _ => JazMode::Python,
+        };
+        let notice = match mode {
+            JazMode::Python => "**Jaz Python input mode**",
+            _ => "**Jaz prompt input mode**",
+        };
+        input = after_toggle.trim_start();
+        if input.is_empty() {
+            return JazRoute::Switch {
+                mode,
+                notice,
+                command: None,
+            };
+        }
+        let command = if let Some(name) = input.trim_start().strip_prefix('?') {
+            JazCommand::Inspect(name.trim())
+        } else if mode == JazMode::Python {
+            JazCommand::Code(input)
+        } else {
+            JazCommand::Prompt(input)
+        };
+        return JazRoute::Switch {
+            mode,
+            notice,
+            command: Some(command),
+        };
+    }
+    if let Some(name) = input.trim().strip_prefix('?') {
+        return JazRoute::Run(JazCommand::Inspect(name.trim()));
+    }
+    if mode == JazMode::Python {
+        return JazRoute::Run(JazCommand::Code(input));
+    }
+    if let Some(after_star) = input.trim_start().strip_prefix('*') {
+        let body = after_star.trim();
+        let command = if body.is_empty() {
+            None
+        } else {
+            Some(JazCommand::Code(body))
+        };
+        return JazRoute::Switch {
+            mode: JazMode::Python,
+            notice: "**Jaz Python input mode**",
+            command,
+        };
+    }
+    if input.trim_start().strip_prefix('-').is_some() {
+        return JazRoute::Help;
+    }
+    JazRoute::Run(JazCommand::Prompt(input))
+}
+
 impl SessionActor {
     pub(super) fn jaz_available(&self) -> bool {
         !self.is_chat_kind && !self.startup_hints.is_subagent
@@ -226,7 +309,7 @@ impl SessionActor {
             JazCommand::Open => {
                 return self.set_jaz_mode(
                     JazMode::Prompt,
-                    "**Jaz mode active**\n\nSend a task, use `!` to switch to Rust, or type `/jaz help`.",
+                    "**Jaz mode active**\n\nSend a task, use `!` or `*` to switch to Python, or type `/jaz help`.",
                 ).await;
             }
             JazCommand::Exit => {
@@ -234,16 +317,7 @@ impl SessionActor {
                     .set_jaz_mode(JazMode::Inactive, "**Jaz mode closed**")
                     .await;
             }
-            JazCommand::RustMode => {
-                return self
-                    .set_jaz_mode(JazMode::Rust, "**Jaz Rust input mode**")
-                    .await;
-            }
-            JazCommand::PromptMode => {
-                return self
-                    .set_jaz_mode(JazMode::Prompt, "**Jaz prompt input mode**")
-                    .await;
-            }
+            JazCommand::LegacyRemoved => JAZ_LEGACY_REMOVED.into(),
             JazCommand::Variables => {
                 let session = self.jaz.session.lock().await;
                 let variables = serde_json::to_value(session.variables()).unwrap_or(Value::Null);
@@ -251,7 +325,7 @@ impl SessionActor {
             }
             JazCommand::Clear => {
                 self.jaz.session.lock().await.clear_history();
-                "Jaz conversation cleared. Rust variables are still available.".to_owned()
+                "Jaz conversation cleared. Python variables are still available.".to_owned()
             }
             JazCommand::Reset => {
                 self.jaz.session.lock().await.clear();
@@ -418,30 +492,26 @@ impl SessionActor {
             }
         }
         let text = lines.join("\n");
-        let mut mode = self.jaz.mode.get();
-        let mut input = text.as_str();
-        if let Some(after_toggle) = text.trim_start().strip_prefix('!') {
-            mode = match mode {
-                JazMode::Rust => JazMode::Prompt,
-                _ => JazMode::Rust,
-            };
-            self.jaz.mode.set(mode);
-            self.send_host_turn_slash_command_output(match mode {
-                JazMode::Rust => "**Jaz Rust input mode**",
-                _ => "**Jaz prompt input mode**",
-            })
-            .await;
-            input = after_toggle.trim_start();
-            if input.is_empty() {
+        let command = match route_jaz_input(self.jaz.mode.get(), &text) {
+            JazRoute::Help => {
+                self.send_host_turn_slash_command_output(JAZ_HELP).await;
                 return ok_end_turn(0, None);
             }
-        }
-        let command = if let Some(name) = input.trim().strip_prefix('?') {
-            JazCommand::Inspect(name.trim())
-        } else if mode == JazMode::Rust {
-            JazCommand::Code(input)
-        } else {
-            JazCommand::Prompt(input)
+            JazRoute::Run(command) => command,
+            JazRoute::Switch {
+                mode,
+                notice,
+                command,
+            } => {
+                let changed = self.jaz.mode.replace(mode) != mode;
+                if changed {
+                    self.send_host_turn_slash_command_output(notice).await;
+                }
+                match command {
+                    Some(command) => command,
+                    None => return ok_end_turn(0, None),
+                }
+            }
         };
         self.execute_jaz(command).await
     }
@@ -467,20 +537,8 @@ impl SessionActor {
         if !inspect {
             self.jaz.trace.borrow_mut().begin(intent, manual);
         }
-        let bridge = self.tool_bridge_handle();
-        let tools = bridge
-            .tool_definitions_builtins_only()
-            .await
-            .into_iter()
-            .filter_map(|definition| {
-                let tool = definition.function;
-                jaz_tool_allowed(bridge.tool_kind(&tool.name)).then(|| ToolSpec {
-                    name: tool.name,
-                    description: clean_preview(tool.description.as_deref().unwrap_or(""), 600),
-                    parameters: tool.parameters,
-                })
-            })
-            .collect();
+        // Jaz is Python-only: the host never offers tools or dispatches tool calls.
+        let tools: Vec<ToolSpec> = Vec::new();
         let (requests, mut pending) = mpsc::unbounded_channel();
         let host = Arc::new(GrokJazHost { requests, tools });
         let cancel = CancellationToken::new();
@@ -523,9 +581,8 @@ impl SessionActor {
                             let _ = reply.send(result);
                         }
                         Request::Tool(name, arguments, reply) => {
-                            let model = sampling.as_ref().and_then(|s| s.model.clone());
                             let result =
-                                self.execute_jaz_tool(&name, arguments, model, intent).await;
+                                Err(format!("Tool `{name}` is unavailable in this Jaz session"));
                             let _ = reply.send(result);
                         }
                         Request::Event(event) if !inspect => {
@@ -672,15 +729,15 @@ impl SessionActor {
         self.jaz.trace.borrow_mut().observe(&event);
         let message = match event {
             Event::ReplRestarted { depth: 0 } => {
-                "\n\n_Jaz restarted the Rust REPL after an interrupted cell. The variables were cleared._\n"
+                "\n\n_Jaz restarted the Python REPL after an interrupted cell. The variables were cleared._\n"
                     .to_owned()
             }
-            Event::ModelStarted { depth: 0 } => "\n\n**Jaz is writing Rust**\n\n".to_owned(),
-            Event::ModelStarted { .. } => "\n\n**Jaz child is writing Rust**\n\n".to_owned(),
+            Event::ModelStarted { depth: 0 } => "\n\n**Jaz is writing Python**\n\n".to_owned(),
+            Event::ModelStarted { .. } => "\n\n**Jaz child is writing Python**\n\n".to_owned(),
             Event::ModelOutputTruncated { .. } => {
-                "\n\n_Jaz hit the model output limit. Trying a smaller Rust cell._\n".to_owned()
+                "\n\n_Jaz hit the model output limit. Trying a smaller Python cell._\n".to_owned()
             }
-            Event::CodeStarted { .. } => "\n\n_Jaz is running Rust._\n".to_owned(),
+            Event::CodeStarted { .. } => "\n\n_Jaz is running Python._\n".to_owned(),
             Event::CodeFinished {
                 error: Some(error), ..
             } if !manual => {
@@ -744,22 +801,6 @@ impl JazCodePreview {
         }
         chunk
     }
-}
-
-fn jaz_tool_allowed(kind: Option<ToolKind>) -> bool {
-    matches!(
-        kind,
-        Some(
-            ToolKind::Read
-                | ToolKind::Edit
-                | ToolKind::Delete
-                | ToolKind::ListDir
-                | ToolKind::Write
-                | ToolKind::Move
-                | ToolKind::Search
-                | ToolKind::Execute
-        )
-    )
 }
 
 fn render_eval(evaluation: Evaluation) -> String {
@@ -839,6 +880,188 @@ mod tests {
         assert_eq!(
             JazCommand::parse("review code"),
             JazCommand::Prompt("review code")
+        );
+    }
+
+    #[test]
+    fn legacy_r_rust_prompt_subcommands_are_rejected_by_first_token() {
+        for input in [
+            "r",
+            "rust",
+            "prompt",
+            "r let x = 1",
+            "rust\nlet x = 1",
+            "prompt write a poem",
+            "  prompt\tx",
+        ] {
+            assert_eq!(JazCommand::parse(input), JazCommand::LegacyRemoved, "{input:?}");
+        }
+        // Non-first-token occurrences stay ordinary prompt text.
+        assert_eq!(
+            JazCommand::parse("analyze rust code"),
+            JazCommand::Prompt("analyze rust code")
+        );
+        assert_eq!(JazCommand::parse("write prompt"), JazCommand::Prompt("write prompt"));
+        assert_eq!(JazCommand::parse("explain r"), JazCommand::Prompt("explain r"));
+    }
+
+    #[test]
+    fn python_commands_and_inspect_entries_parse() {
+        assert_eq!(JazCommand::parse("?x"), JazCommand::Inspect("x"));
+        assert_eq!(JazCommand::parse("?_"), JazCommand::Inspect("_"));
+        assert_eq!(JazCommand::parse("inspect"), JazCommand::Inspect("_"));
+        assert_eq!(JazCommand::parse("inspect x"), JazCommand::Inspect("x"));
+        assert_eq!(JazCommand::parse("code x = 1"), JazCommand::Code("x = 1"));
+        assert_eq!(JazCommand::parse("code"), JazCommand::Help);
+        assert_eq!(JazCommand::parse("save on"), JazCommand::Save(true));
+        assert_eq!(JazCommand::parse("save off"), JazCommand::Save(false));
+        assert_eq!(JazCommand::parse("load abc 2"), JazCommand::Load("abc 2"));
+    }
+
+    #[test]
+    fn bang_toggles_between_prompt_and_python() {
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "! x = 1"),
+            JazRoute::Switch {
+                mode: JazMode::Python,
+                notice: "**Jaz Python input mode**",
+                command: Some(JazCommand::Code("x = 1")),
+            }
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Python, "! tell me a joke"),
+            JazRoute::Switch {
+                mode: JazMode::Prompt,
+                notice: "**Jaz prompt input mode**",
+                command: Some(JazCommand::Prompt("tell me a joke")),
+            }
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "! ?x"),
+            JazRoute::Switch {
+                mode: JazMode::Python,
+                notice: "**Jaz Python input mode**",
+                command: Some(JazCommand::Inspect("x")),
+            }
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "!   "),
+            JazRoute::Switch {
+                mode: JazMode::Python,
+                notice: "**Jaz Python input mode**",
+                command: None,
+            }
+        );
+        // `!` wins over `*`/`-`: rest is passed verbatim, never re-parsed.
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "! * x"),
+            JazRoute::Switch {
+                mode: JazMode::Python,
+                notice: "**Jaz Python input mode**",
+                command: Some(JazCommand::Code("* x")),
+            }
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "! rust"),
+            JazRoute::Switch {
+                mode: JazMode::Python,
+                notice: "**Jaz Python input mode**",
+                command: Some(JazCommand::Code("rust")),
+            }
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Python, "! r"),
+            JazRoute::Switch {
+                mode: JazMode::Prompt,
+                notice: "**Jaz prompt input mode**",
+                command: Some(JazCommand::Prompt("r")),
+            }
+        );
+    }
+
+    #[test]
+    fn star_and_dash_follow_prompt_mode_rules() {
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "* 1+1"),
+            JazRoute::Switch {
+                mode: JazMode::Python,
+                notice: "**Jaz Python input mode**",
+                command: Some(JazCommand::Code("1+1")),
+            }
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "*"),
+            JazRoute::Switch {
+                mode: JazMode::Python,
+                notice: "**Jaz Python input mode**",
+                command: None,
+            }
+        );
+        assert_eq!(route_jaz_input(JazMode::Prompt, "- help"), JazRoute::Help);
+        assert_eq!(route_jaz_input(JazMode::Prompt, "- unknown"), JazRoute::Help);
+        assert_eq!(route_jaz_input(JazMode::Prompt, "-"), JazRoute::Help);
+        // In Python mode `*`/`-`/whitespace are passed through verbatim.
+        assert_eq!(
+            route_jaz_input(JazMode::Python, "* x"),
+            JazRoute::Run(JazCommand::Code("* x"))
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Python, "- help"),
+            JazRoute::Run(JazCommand::Code("- help"))
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Python, "  x  "),
+            JazRoute::Run(JazCommand::Code("  x  "))
+        );
+        // `?` is checked before Python-mode verbatim.
+        assert_eq!(
+            route_jaz_input(JazMode::Python, "?x"),
+            JazRoute::Run(JazCommand::Inspect("x"))
+        );
+        assert_eq!(
+            route_jaz_input(JazMode::Prompt, "explain *this*"),
+            JazRoute::Run(JazCommand::Prompt("explain *this*"))
+        );
+    }
+
+    #[test]
+    fn prompt_capture_accepts_python_and_legacy_type_names() {
+        let capture = PromptCapture::parse("n: int <- add two numbers").unwrap();
+        assert_eq!(capture.name, Some("n"));
+        assert_eq!(capture.expected, ValueType::Integer);
+        assert_eq!(capture.task, "add two numbers");
+        for (ty, expected) in [
+            ("float", ValueType::Number),
+            ("str", ValueType::String),
+            ("String", ValueType::String),
+            ("list", ValueType::Array),
+            ("Vec", ValueType::Array),
+            ("dict", ValueType::Object),
+            ("BTreeMap", ValueType::Object),
+            ("None", ValueType::Null),
+            ("()", ValueType::Null),
+            ("null", ValueType::Null),
+            ("bool", ValueType::Boolean),
+            ("any", ValueType::Any),
+        ] {
+            let input = format!("v: {ty} <- task");
+            let capture = PromptCapture::parse(&input).unwrap();
+            assert_eq!(capture.expected, expected, "{ty}");
+        }
+        let error = PromptCapture::parse("v: set <- task").unwrap_err();
+        assert!(error.contains("Unsupported Jaz result type `set`"));
+        assert!(error.contains("`None`"));
+    }
+
+    #[test]
+    fn help_is_python_only_and_has_no_rust_entry() {
+        assert!(JAZ_HELP.contains("Python"));
+        assert!(!JAZ_HELP.contains("Rust"));
+        assert!(!JAZ_HELP.contains("/jaz rust"));
+        assert!(!JAZ_HELP.contains("/jaz prompt"));
+        assert_eq!(
+            JAZ_LEGACY_REMOVED,
+            "Jaz prompt/rust subcommands are removed; use /jaz Python mode."
         );
     }
 }
