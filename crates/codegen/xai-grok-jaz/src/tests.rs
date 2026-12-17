@@ -8,7 +8,7 @@ use crate::eval::{Callback, HostRequest};
 use crate::runtime::{Evaluator, StartedRepl};
 
 const CHILD_INPUTS: &str = r#"{"seed":21,"names":["Ada"],"tool":"kept in JSON","bad-key":true}"#;
-const DELEGATE: &str = r##"let answer = invoke("Solve it", r#"{"seed":21,"names":["Ada"],"tool":"kept in JSON","bad-key":true}"#); finish_json(&answer);"##;
+const DELEGATE: &str = r##"answer = invoke("Solve it", {"seed":21,"names":["Ada"],"tool":"kept in JSON","bad-key":True})\nfinish_json(answer)"##;
 
 #[derive(Default)]
 struct MockHost {
@@ -91,42 +91,42 @@ impl Evaluator for MockRepl {
             output: Vec::new(),
         };
         match source {
-            "let mut base = 40; println!(\"{base}\");" => {
+            "base = 40\nprint(base)" => {
                 self.base = 40;
-                self.variables.insert("base".into(), json!("i32"));
+                self.variables.insert("base".into(), json!("int"));
                 evaluation.output.push(String::from("40"));
             }
-            "base += 5; println!(\"{base}\"); base" => {
+            "base += 5\nprint(base)\nbase" => {
                 self.base += 5;
                 evaluation.value = json!(self.base);
                 evaluation.output.push(self.base.to_string());
             }
-            "finish(base + 2);" => {
+            "finish(base + 2)" => {
                 callback
                     .request(HostRequest::Finish(json!(self.base + 2)))
                     .await?;
             }
-            "finish(base + 3);" => {
+            "finish(base + 3)" => {
                 callback
                     .request(HostRequest::Finish(json!(self.base + 3)))
                     .await?;
             }
-            "finish(42);" => {
+            "finish(42)" => {
                 callback.request(HostRequest::Finish(json!(42))).await?;
             }
-            "let jaz_last: i64 = 42_i64;\nlet answer: i64 = jaz_last.clone();" => {
-                self.variables.insert("jaz_last".into(), json!("i64"));
-                self.variables.insert("answer".into(), json!("i64"));
+            "jaz_last = 42\nanswer = jaz_last" => {
+                self.variables.insert("jaz_last".into(), json!("int"));
+                self.variables.insert("answer".into(), json!("int"));
             }
-            "let jaz_last: i64 = 42_i64;" => {
-                self.variables.insert("jaz_last".into(), json!("i64"));
+            "jaz_last = 42" => {
+                self.variables.insert("jaz_last".into(), json!("int"));
             }
-            "finish(\"wrong type\");" => {
+            "finish(\"wrong type\")" => {
                 callback
                     .request(HostRequest::Finish(json!("wrong type")))
                     .await?;
             }
-            "let =;" => return Err(Error::Evaluation("expected identifier".into())),
+            "let =" => return Err(Error::Evaluation("SyntaxError".into())),
             DELEGATE => {
                 let answer = callback
                     .request(HostRequest::Invoke {
@@ -134,51 +134,32 @@ impl Evaluator for MockRepl {
                         inputs: serde_json::from_str(CHILD_INPUTS).unwrap(),
                     })
                     .await?;
-                self.variables.insert("answer".into(), json!("String"));
+                self.variables.insert("answer".into(), json!("str"));
                 callback.request(HostRequest::Finish(answer)).await?;
             }
-            "let child_only = 5; finish(seed * 2);" => {
+            "child_only = 5\nfinish(seed * 2)" => {
                 assert!(self.variables.contains_key("inputs_json"));
-                assert_eq!(self.variables.get("seed"), Some(&json!("i64")));
-                assert_eq!(self.variables.get("names"), Some(&json!("Vec<JazValue>")));
-                assert!(!self.variables.contains_key("tool"));
+                assert_eq!(self.variables.get("seed"), Some(&json!("int")));
+                assert_eq!(self.variables.get("names"), Some(&json!("list")));
+                assert_eq!(self.variables.get("tool"), Some(&json!("str")));
                 assert!(!self.variables.contains_key("bad-key"));
-                self.variables.insert("child_only".into(), json!("i32"));
+                self.variables.insert("child_only".into(), json!("int"));
                 callback.request(HostRequest::Finish(json!(42))).await?;
             }
-            r##"let result = tool("example", r#"{"value":42}"#); println!("{result}");"## => {
-                let value = callback
-                    .request(HostRequest::Tool {
-                        name: "example".into(),
-                        arguments: json!({"value": 42}),
-                    })
-                    .await?;
-                evaluation.output.push(value.to_string());
-            }
-            r#"tool("not-advertised", "{}");"# => {
-                callback
-                    .request(HostRequest::Tool {
-                        name: "not-advertised".into(),
-                        arguments: json!({}),
-                    })
-                    .await?;
-            }
             "loop {}" => std::future::pending::<()>().await,
-            source if source.starts_with("let inputs_json = ") => {
-                assert!(source.lines().any(|line| line == "let seed: i64 = 21_i64;"));
-                assert!(source.lines().any(|line| line
-                    == "let names: Vec<JazValue> = Vec::<JazValue>::from([JazValue::Text(\"Ada\".to_owned())]);"));
-                assert!(!source.lines().any(|line| line.starts_with("let tool")));
-                assert!(!source.lines().any(|line| line.starts_with("let bad-key")));
-                self.variables.insert("inputs_json".into(), json!("&str"));
-                self.variables.insert("seed".into(), json!("i64"));
-                self.variables
-                    .insert("names".into(), json!("Vec<JazValue>"));
+            source if source.starts_with("inputs_json = _jaz_loads(") => {
+                let lines: Vec<&str> = source.lines().collect();
+                assert!(lines.iter().any(|line| *line == "seed = 21"));
+                assert!(lines.iter().any(|line| *line == "names = [\"Ada\"]"));
+                self.variables.insert("inputs_json".into(), json!("dict"));
+                self.variables.insert("seed".into(), json!("int"));
+                self.variables.insert("names".into(), json!("list"));
+                self.variables.insert("tool".into(), json!("str"));
             }
-            "let prev: String = \"saved transcript\".to_owned();" => {
-                self.variables.insert("prev".into(), json!("String"));
+            "prev = \"saved transcript\"" => {
+                self.variables.insert("prev".into(), json!("str"));
             }
-            source => panic!("unexpected simulated Evcxr cell {source:?}"),
+            source => panic!("unexpected simulated Python cell {source:?}"),
         }
         Ok(evaluation)
     }
@@ -205,11 +186,11 @@ fn test_session() -> Session {
 
 #[tokio::test]
 async fn retries_partial_and_empty_truncation_without_executing_either_cell() {
-    let incomplete = "finish(base + 3);";
+    let incomplete = "finish(base + 3)";
     let host = MockHost::with_replies([
         ModelReply::Truncated(incomplete.into()),
         ModelReply::Truncated(String::new()),
-        ModelReply::Code("finish(42);".into()),
+        ModelReply::Code("finish(42)".into()),
     ]);
     let value = test_session()
         .prompt("Return a number", host.clone(), CancellationToken::new())
@@ -249,7 +230,7 @@ async fn retries_partial_and_empty_truncation_without_executing_either_cell() {
 async fn truncated_completions_consume_the_existing_call_budget() {
     let host = MockHost::with_replies([
         ModelReply::Truncated(String::new()),
-        ModelReply::Code("finish(42);".into()),
+        ModelReply::Code("finish(42)".into()),
     ]);
     let result = session_with_limits(Limits {
         model_calls: 1,
@@ -264,9 +245,9 @@ async fn truncated_completions_consume_the_existing_call_budget() {
 #[tokio::test]
 async fn observes_intermediate_code_and_shares_scope_and_history_with_local_code() {
     let host = MockHost::new([
-        "let mut base = 40; println!(\"{base}\");",
-        "finish(base + 2);",
-        "finish(base + 3);",
+        "base = 40\nprint(base)",
+        "finish(base + 2)",
+        "finish(base + 3)",
     ]);
     let mut session = test_session();
     assert_eq!(
@@ -276,10 +257,10 @@ async fn observes_intermediate_code_and_shares_scope_and_history_with_local_code
             .unwrap(),
         42,
     );
-    assert_eq!(session.variables().get("base"), Some(&json!("i32")));
+    assert_eq!(session.variables().get("base"), Some(&json!("int")));
     let evaluation = session
         .eval(
-            "base += 5; println!(\"{base}\"); base",
+            "base += 5\nprint(base)\nbase",
             host.clone(),
             CancellationToken::new(),
         )
@@ -315,14 +296,14 @@ async fn observes_intermediate_code_and_shares_scope_and_history_with_local_code
             .any(|message| message.content.contains("base += 5"))
     );
     session.clear_history();
-    assert_eq!(session.variables().get("base"), Some(&json!("i32")));
+    assert_eq!(session.variables().get("base"), Some(&json!("int")));
     session.clear();
     assert!(session.variables().is_empty());
 }
 
 #[tokio::test]
 async fn repairs_syntax_and_wrong_return_type_before_finishing() {
-    let host = MockHost::new(["let =;", "finish(\"wrong type\");", "finish(42);"]);
+    let host = MockHost::new(["let =", "finish(\"wrong type\")", "finish(42)"]);
     let value = test_session()
         .prompt_typed(
             "Integer please",
@@ -347,7 +328,7 @@ async fn repairs_syntax_and_wrong_return_type_before_finishing() {
 
 #[tokio::test]
 async fn captures_typed_results_and_preserves_them_when_the_conversation_is_cleared() {
-    let host = MockHost::new(["finish(\"wrong type\");", "finish(42);"]);
+    let host = MockHost::new(["finish(\"wrong type\")", "finish(42)"]);
     let mut session = test_session();
     assert!(
         session
@@ -377,8 +358,8 @@ async fn captures_typed_results_and_preserves_them_when_the_conversation_is_clea
     );
     session.clear_history();
     assert_eq!(session.last_result(), Some(&json!(42)));
-    assert_eq!(session.variables().get("jaz_last"), Some(&json!("i64")));
-    assert_eq!(session.variables().get("answer"), Some(&json!("i64")));
+    assert_eq!(session.variables().get("jaz_last"), Some(&json!("int")));
+    assert_eq!(session.variables().get("answer"), Some(&json!("int")));
     session.clear();
     assert_eq!(session.last_result(), None);
     assert!(session.variables().is_empty());
@@ -386,7 +367,7 @@ async fn captures_typed_results_and_preserves_them_when_the_conversation_is_clea
 
 #[tokio::test]
 async fn nested_invocation_uses_isolated_variables_and_shares_the_model_budget() {
-    let replies = [DELEGATE, "let child_only = 5; finish(seed * 2);"];
+    let replies = [DELEGATE, "child_only = 5\nfinish(seed * 2)"];
     let host = MockHost::new(replies);
     let mut session = test_session();
     assert_eq!(
@@ -398,7 +379,7 @@ async fn nested_invocation_uses_isolated_variables_and_shares_the_model_budget()
     );
     assert!(!session.variables().contains_key("child_only"));
     assert!(!session.variables().contains_key("seed"));
-    assert_eq!(session.variables().get("answer"), Some(&json!("String")));
+    assert_eq!(session.variables().get("answer"), Some(&json!("str")));
     {
         let calls = host.messages.lock().unwrap();
         let child: Value = serde_json::from_str(&calls[1].last().unwrap().content).unwrap();
@@ -407,8 +388,8 @@ async fn nested_invocation_uses_isolated_variables_and_shares_the_model_budget()
             child["inputs"],
             serde_json::from_str::<Value>(CHILD_INPUTS).unwrap()
         );
-        assert_eq!(child["variables"]["seed"], "i64");
-        assert_eq!(child["variables"]["names"], "Vec<JazValue>");
+        assert_eq!(child["variables"]["seed"], "int");
+        assert_eq!(child["variables"]["names"], "list");
     }
     assert!(
         host.events
@@ -434,7 +415,7 @@ async fn nested_invocation_uses_isolated_variables_and_shares_the_model_budget()
 
 #[tokio::test]
 async fn binding_host_data_preserves_last_result_and_model_history() {
-    let host = MockHost::new(["finish(42);", "finish(42);"]);
+    let host = MockHost::new(["finish(42)", "finish(42)"]);
     let mut session = test_session();
     session
         .prompt_capture(
@@ -457,20 +438,14 @@ async fn binding_host_data_preserves_last_result_and_model_history() {
         .await
         .unwrap();
     assert_eq!(session.last_result(), Some(&json!(42)));
-    assert_eq!(session.variables().get("jaz_last"), Some(&json!("i64")));
-    assert_eq!(session.variables().get("prev"), Some(&json!("String")));
+    assert_eq!(session.variables().get("jaz_last"), Some(&json!("int")));
+    assert_eq!(session.variables().get("prev"), Some(&json!("str")));
     session
         .prompt("Use prior context", host.clone(), CancellationToken::new())
         .await
         .unwrap();
     let calls = host.messages.lock().unwrap();
-    assert!(
-        calls[1]
-            .last()
-            .unwrap()
-            .content
-            .contains(r#""prev":"String""#)
-    );
+    assert!(calls[1].last().unwrap().content.contains(r#""prev":"str""#));
     assert!(
         !calls[1]
             .iter()
@@ -479,41 +454,27 @@ async fn binding_host_data_preserves_last_result_and_model_history() {
 }
 
 #[tokio::test]
-async fn calls_only_advertised_tools_and_exposes_output_to_model() {
-    let host = MockHost::new([
-        r##"let result = tool("example", r#"{"value":42}"#); println!("{result}");"##,
-        "finish(42);",
-    ]);
+async fn python_cells_never_advertise_or_dispatch_host_tools() {
+    let host = MockHost::new(["finish(42)"]);
     let mut session = test_session();
     assert_eq!(
         session
-            .prompt("Use the tool", host.clone(), CancellationToken::new())
+            .prompt(
+                "Answer without tools",
+                host.clone(),
+                CancellationToken::new()
+            )
             .await
             .unwrap(),
         42
     );
-    assert_eq!(
-        *host.tools_called.lock().unwrap(),
-        [("example".into(), json!({"value": 42}))]
-    );
-    let error = session
-        .eval(
-            r#"tool("not-advertised", "{}");"#,
-            host.clone(),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("not available"));
-    assert_eq!(host.tools_called.lock().unwrap().len(), 1);
+    assert!(host.tools_called.lock().unwrap().is_empty());
     let messages = host.messages.lock().unwrap();
-    assert!(messages[0][0].content.contains("example"));
     assert!(
-        messages[1]
-            .last()
-            .unwrap()
-            .content
-            .contains(r#"{\"value\":42}"#)
+        !messages[0][0].content.contains("Tool manifest")
+            && !messages[0][0].content.contains("call tools"),
+        "Jaz system prompt must not advertise a tool manifest: {}",
+        messages[0][0].content
     );
 }
 
@@ -526,13 +487,13 @@ async fn timing_out_an_evaluation_discards_its_repl_and_warns_on_recovery() {
     });
     session
         .eval(
-            "let mut base = 40; println!(\"{base}\");",
+            "base = 40\nprint(base)",
             host.clone(),
             CancellationToken::new(),
         )
         .await
         .unwrap();
-    assert_eq!(session.variables().get("base"), Some(&json!("i32")));
+    assert_eq!(session.variables().get("base"), Some(&json!("int")));
     let error = session
         .eval("loop {}", host.clone(), CancellationToken::new())
         .await
@@ -541,7 +502,7 @@ async fn timing_out_an_evaluation_discards_its_repl_and_warns_on_recovery() {
     assert!(session.variables().is_empty());
     assert_eq!(
         session
-            .eval("finish(42);", host.clone(), CancellationToken::new())
+            .eval("finish(42)", host.clone(), CancellationToken::new())
             .await
             .unwrap()
             .value,
@@ -571,7 +532,7 @@ async fn cancelling_an_in_flight_model_request_keeps_the_repl() {
     let mut session = test_session();
     session
         .eval(
-            "let mut base = 40; println!(\"{base}\");",
+            "base = 40\nprint(base)",
             host.clone(),
             CancellationToken::new(),
         )
@@ -587,5 +548,5 @@ async fn cancelling_an_in_flight_model_request_keeps_the_repl() {
             .await
             .expect("cancellation woke the run");
     assert_eq!(result.unwrap_err(), Error::Cancelled);
-    assert_eq!(session.variables().get("base"), Some(&json!("i32")));
+    assert_eq!(session.variables().get("base"), Some(&json!("int")));
 }

@@ -1,4 +1,8 @@
-//! Parent-side transport for the isolated Evcxr worker.
+//! Host-side transport for the isolated CPython worker (TASK-006).
+//!
+//! The protocol is one UTF-8 JSON frame per line (`MAX_FRAME = 256 KiB`):
+//! parent → worker `eval`/`cancel`/`reset`/`host_response`; worker → parent
+//! `ready`/`result`/`host_request`/`fault`.
 
 use std::collections::BTreeMap;
 use std::process::Stdio;
@@ -6,16 +10,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use xai_tty_utils::{ProcessGroup, global_process_scope};
 
-use crate::isolation::isolated_command;
-use crate::rust_toolchain::RustToolchain;
-use crate::worker::{MAX_FRAME, ParentFrame, WorkerFrame, display_value};
+use crate::isolation::isolated_python_command;
+use crate::python_policy::{JazPolicy, validate_source};
+use crate::python_runtime::{ProcessProber, discover};
+use crate::python_worker::WORKER_SCRIPT;
 use crate::{Error, Evaluation};
 
+pub(crate) const MAX_FRAME: usize = 256 * 1024;
+pub(crate) const CANCEL_GRACE: Duration = Duration::from_millis(500);
+
+/// Host-side view of a request coming from the worker.
 pub(crate) enum HostRequest {
     Finish(Value),
     Tool { name: String, arguments: Value },
@@ -27,6 +37,80 @@ pub(crate) trait Callback {
     async fn request(&mut self, request: HostRequest) -> Result<Value, Error>;
 }
 
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ParentFrame {
+    Eval {
+        code_id: String,
+        source: String,
+        timeout_ms: u64,
+        policy: Value,
+    },
+    Cancel {
+        code_id: String,
+        detail: CancelDetail,
+    },
+    Inspect {
+        code_id: String,
+        name: String,
+    },
+    Reset,
+    HostResponse {
+        id: String,
+        ok: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        value: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<WorkerErrorPayload>,
+    },
+}
+
+#[derive(Serialize)]
+struct CancelDetail {
+    reason: &'static str,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub(crate) struct WorkerErrorPayload {
+    pub code: String,
+    pub message: String,
+    #[serde(default)]
+    pub detail: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WorkerFrame {
+    Ready {
+        #[allow(dead_code)]
+        python: Option<String>,
+        #[allow(dead_code)]
+        capabilities: Option<Vec<String>>,
+    },
+    Result {
+        code_id: String,
+        value: Value,
+        value_type: String,
+        output: Vec<String>,
+        error: Option<WorkerErrorPayload>,
+        #[serde(default)]
+        finished: bool,
+    },
+    HostRequest {
+        id: String,
+        request: WorkerRequest,
+    },
+    Fault {
+        error: WorkerErrorPayload,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum WorkerRequest {
+    Invoke { task: String, inputs: Value },
+}
+
 pub(crate) struct Repl {
     child: Child,
     input: ChildStdin,
@@ -35,6 +119,8 @@ pub(crate) struct Repl {
     stderr_task: Option<tokio::task::JoinHandle<()>>,
     group: Arc<ProcessGroup>,
     variables: BTreeMap<String, Value>,
+    policy: JazPolicy,
+    next_code_id: u64,
     _scratch: tempfile::TempDir,
 }
 
@@ -43,15 +129,29 @@ const STDERR_TAIL_BYTES: usize = 4096;
 
 impl Repl {
     pub(crate) async fn start() -> Result<Self, Error> {
-        let executable = std::env::current_exe().map_err(worker_error)?;
-        let toolchain = RustToolchain::discover().await?;
+        Self::start_with_policy(JazPolicy::default()).await
+    }
+
+    pub(crate) async fn start_with_policy(policy: JazPolicy) -> Result<Self, Error> {
+        let interpreter = discover(
+            None,
+            &crate::python_runtime::automatic_candidates(),
+            &ProcessProber,
+        )
+        .map_err(|failure| {
+            Error::Worker(format!(
+                "Jaz Python interpreter unavailable: {}",
+                failure.message
+            ))
+        })?;
         let scratch = tempfile::Builder::new()
-            .prefix("grok-jaz-")
+            .prefix("grok-jaz-py-")
             .tempdir()
             .map_err(worker_error)?;
-        let (scratch, rust_src) = toolchain.prepare_sources(scratch).await?;
+        let script_path = scratch.path().join("worker.py");
+        std::fs::write(&script_path, WORKER_SCRIPT).map_err(worker_error)?;
         let mut command =
-            isolated_command(&executable, scratch.path(), &toolchain.sysroot, &rust_src)
+            isolated_python_command(&interpreter.path, scratch.path(), &[], &[], &script_path)
                 .map_err(Error::Worker)?;
         command
             .stdin(Stdio::piped())
@@ -97,16 +197,16 @@ impl Repl {
             stderr_task,
             group,
             variables: BTreeMap::new(),
+            policy,
+            next_code_id: 0,
             _scratch: scratch,
         };
         match repl.receive().await? {
-            WorkerFrame::Ready => Ok(repl),
+            WorkerFrame::Ready { .. } => Ok(repl),
             WorkerFrame::Fault { error } => Err(repl.worker_fault(error).await),
-            _ => {
-                Err(repl
-                    .worker_fault("Unexpected Evcxr startup frame".into())
-                    .await)
-            }
+            _ => Err(repl
+                .worker_fault_text("Unexpected Python startup frame".into())
+                .await),
         }
     }
 
@@ -119,50 +219,139 @@ impl Repl {
         source: &str,
         callback: &mut (dyn Callback + Send),
     ) -> Result<Evaluation, Error> {
+        let verdict = validate_source(source, &self.policy, self.policy.exec_timeout())
+            .map_err(|error| Error::Evaluation(error.to_string()))?;
+        self.next_code_id += 1;
+        let code_id = format!("c{}", self.next_code_id);
+        let policy_value = serde_json::to_value(&self.policy).unwrap_or(Value::Null);
         self.send(&ParentFrame::Eval {
+            code_id: code_id.clone(),
             source: source.to_owned(),
+            timeout_ms: verdict.timeout_ms,
+            policy: policy_value,
         })
         .await?;
         let mut host_failure = None;
         loop {
             match self.receive().await? {
-                WorkerFrame::Input { prompt } => {
-                    let result = match decode_request(&prompt) {
-                        Ok(request) => callback.request(request).await,
-                        Err(error) => Err(error),
-                    };
-                    let answer = match result {
-                        Ok(value) => format!("OK:{value}"),
+                WorkerFrame::HostRequest { id, request } => {
+                    let WorkerRequest::Invoke { task, inputs } = request;
+                    let reply = callback.request(HostRequest::Invoke { task, inputs }).await;
+                    let frame = match reply {
+                        Ok(value) => ParentFrame::HostResponse {
+                            id,
+                            ok: true,
+                            value: Some(value),
+                            error: None,
+                        },
                         Err(error) => {
-                            let message = error.to_string();
-                            let safe_message = message.replace(['\n', '\r'], " ");
+                            let message = error.to_string().replace(['\n', '\r'], " ");
+                            let payload = WorkerErrorPayload {
+                                code: "SubTurnFailed".into(),
+                                message,
+                                detail: Value::Null,
+                            };
                             host_failure.get_or_insert(error);
-                            format!("ERR:{safe_message}")
+                            ParentFrame::HostResponse {
+                                id,
+                                ok: false,
+                                value: None,
+                                error: Some(payload),
+                            }
                         }
                     };
-                    self.send(&ParentFrame::Reply { answer }).await?;
+                    self.send(&frame).await?;
                 }
-                WorkerFrame::Cell {
+                WorkerFrame::Result {
+                    code_id: returned,
                     value,
+                    value_type,
                     output,
-                    variables,
                     error,
+                    finished,
                 } => {
-                    self.variables = variables;
+                    if returned != code_id {
+                        continue;
+                    }
+                    if !finished {
+                        continue;
+                    }
                     if let Some(error) = host_failure {
                         return Err(error);
                     }
                     if let Some(error) = error {
-                        return Err(Error::Evaluation(error));
+                        return Err(map_worker_error(error));
                     }
-                    return Ok(Evaluation { value, output });
+                    return Ok(Evaluation {
+                        value: decode_value(value, &value_type),
+                        output,
+                    });
                 }
-                WorkerFrame::Fault { error } => return Err(self.worker_fault(error).await),
-                WorkerFrame::Ready => {
-                    return Err(Error::Worker("Unexpected Evcxr cell frame".into()));
+                WorkerFrame::Fault { error } => {
+                    return Err(self.worker_fault(error).await);
+                }
+                WorkerFrame::Ready { .. } => {
+                    return Err(Error::Worker("Unexpected Python ready frame".into()));
                 }
             }
         }
+    }
+
+    /// Read a live variable without evaluating user code.
+    pub(crate) async fn inspect(&mut self, name: &str) -> Result<Evaluation, Error> {
+        self.next_code_id += 1;
+        let code_id = format!("i{}", self.next_code_id);
+        self.send(&ParentFrame::Inspect {
+            code_id: code_id.clone(),
+            name: name.to_owned(),
+        })
+        .await?;
+        loop {
+            match self.receive().await? {
+                WorkerFrame::Result {
+                    code_id: returned,
+                    value,
+                    value_type,
+                    output,
+                    error,
+                    finished,
+                } if returned == code_id && finished => {
+                    if let Some(error) = error {
+                        return Err(map_worker_error(error));
+                    }
+                    return Ok(Evaluation {
+                        value: decode_value(value, &value_type),
+                        output,
+                    });
+                }
+                WorkerFrame::Result { .. } => continue,
+                WorkerFrame::Fault { error } => return Err(self.worker_fault(error).await),
+                _ => {
+                    return Err(Error::Worker(
+                        "Unexpected frame while inspecting a variable".into(),
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Ask the worker for its current variables (name → type name).
+    pub(crate) async fn refresh_variables(&mut self) -> Result<(), Error> {
+        let value = self
+            .evaluate("_jaz_vars()", &mut NoopCallback { finish: None })
+            .await?;
+        if let Value::Object(map) = value.value {
+            self.variables = map
+                .into_iter()
+                .map(|(name, ty)| {
+                    (
+                        name,
+                        Value::String(ty.as_str().unwrap_or_default().to_owned()),
+                    )
+                })
+                .collect();
+        }
+        Ok(())
     }
 
     async fn send(&mut self, frame: &ParentFrame) -> Result<(), Error> {
@@ -185,15 +374,27 @@ impl Repl {
             .map_err(worker_error)?;
         if bytes.last() != Some(&b'\n') {
             return Err(self
-                .worker_fault("Isolated Evcxr worker exited or emitted an invalid frame".into())
+                .worker_fault_text(
+                    "Isolated Python worker exited or emitted an invalid frame".into(),
+                )
                 .await);
         }
         serde_json::from_slice(&bytes).map_err(worker_error)
     }
 
-    /// Attach the worker's own diagnostics so failures inside the sandbox are
-    /// explainable instead of surfacing as a bare exit code.
-    async fn worker_fault(&mut self, message: String) -> Error {
+    async fn worker_fault(&mut self, error: WorkerErrorPayload) -> Error {
+        let detail = self.stderr_tail().await;
+        if detail.is_empty() {
+            Error::Worker(format!("{}: {}", error.code, error.message))
+        } else {
+            Error::Worker(format!(
+                "{}: {}\nJaz worker stderr:\n{detail}",
+                error.code, error.message
+            ))
+        }
+    }
+
+    async fn worker_fault_text(&mut self, message: String) -> Error {
         let detail = self.stderr_tail().await;
         if detail.is_empty() {
             Error::Worker(message)
@@ -214,6 +415,65 @@ impl Repl {
     }
 }
 
+struct NoopCallback {
+    finish: Option<Value>,
+}
+
+#[async_trait]
+impl Callback for NoopCallback {
+    async fn request(&mut self, request: HostRequest) -> Result<Value, Error> {
+        match request {
+            HostRequest::Finish(value) => {
+                self.finish = Some(value);
+                Ok(Value::Null)
+            }
+            HostRequest::Invoke { .. } => {
+                Err(Error::Evaluation("invoke is not allowed here".into()))
+            }
+            HostRequest::Tool { .. } => Err(Error::Evaluation("tools are disabled in Jaz".into())),
+        }
+    }
+}
+
+fn map_worker_error(error: WorkerErrorPayload) -> Error {
+    match error.code.as_str() {
+        "PolicyDenied" => Error::Evaluation(format!("PolicyDenied: {}", error.message)),
+        "MemoryLimit" => Error::Limit("memory"),
+        _ => Error::Evaluation(format!("{}: {}", error.code, error.message)),
+    }
+}
+
+fn decode_value(value: Value, value_type: &str) -> Value {
+    match (value_type, &value) {
+        ("int", Value::Object(map)) => {
+            if let Some(digits) = map.get("$bigint").and_then(Value::as_str) {
+                return digits
+                    .parse::<i128>()
+                    .ok()
+                    .and_then(|number| i64::try_from(number).ok())
+                    .map(Value::from)
+                    .unwrap_or_else(|| Value::String(digits.to_owned()));
+            }
+            value
+        }
+        ("float", Value::Object(map)) => {
+            if let Some(special) = map.get("$float").and_then(Value::as_str) {
+                let parsed = match special {
+                    "NaN" => Some(f64::NAN),
+                    "Infinity" => Some(f64::INFINITY),
+                    "-Infinity" => Some(f64::NEG_INFINITY),
+                    _ => None,
+                };
+                if let Some(parsed) = parsed {
+                    return Value::String(format!("{parsed}"));
+                }
+            }
+            value
+        }
+        _ => value,
+    }
+}
+
 impl Drop for Repl {
     fn drop(&mut self) {
         let _ = self.group.kill();
@@ -225,76 +485,93 @@ fn worker_error(error: impl std::fmt::Display) -> Error {
     Error::Worker(error.to_string())
 }
 
-fn decode_request(prompt: &str) -> Result<HostRequest, Error> {
-    let Some(prompt) = prompt.strip_prefix("GROK_JAZ|") else {
-        return Err(Error::Evaluation("Invalid Jaz host request".into()));
-    };
-    let mut fields = prompt.split('|');
-    let (Some(kind), Some(key), Some(data), None) =
-        (fields.next(), fields.next(), fields.next(), fields.next())
-    else {
-        return Err(Error::Evaluation("Invalid Jaz host request".into()));
-    };
-    let key = unhex(key)?;
-    let data = unhex(data)?;
-    let json = || {
-        serde_json::from_str::<Value>(&data)
-            .map_err(|error| Error::Evaluation(format!("Invalid Jaz JSON: {error}")))
-    };
-    match kind {
-        "finish" => Ok(HostRequest::Finish(display_value(Some(&data)))),
-        "finish_json" => Ok(HostRequest::Finish(json()?)),
-        "tool" => Ok(HostRequest::Tool {
-            name: key,
-            arguments: json()?,
-        }),
-        "invoke" => Ok(HostRequest::Invoke {
-            task: key,
-            inputs: json()?,
-        }),
-        _ => Err(Error::Evaluation("Unrecognized Jaz host request".into())),
-    }
-}
-
-fn unhex(data: &str) -> Result<String, Error> {
-    const MAX_PAYLOAD_BYTES: usize = 32 * 1024;
-    let invalid = || Error::Evaluation("Invalid Jaz host request data".into());
-    if data.len() > MAX_PAYLOAD_BYTES * 2 || !data.len().is_multiple_of(2) {
-        return Err(invalid());
-    }
-    let bytes = data
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let [high, low] = pair else {
-                return Err(invalid());
-            };
-            let digit = |byte: u8| char::from(byte).to_digit(16).ok_or_else(invalid);
-            Ok((digit(*high)? * 16 + digit(*low)?) as u8)
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    String::from_utf8(bytes).map_err(|_| invalid())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn validates_worker_capability_requests_and_typed_results() {
-        let HostRequest::Finish(finished) = decode_request("GROK_JAZ|finish_json||3432").unwrap()
-        else {
-            panic!("expected result");
+    fn decodes_bigint_and_special_floats_per_type_table() {
+        assert_eq!(
+            decode_value(serde_json::json!({"$bigint": "42"}), "int"),
+            serde_json::json!(42)
+        );
+        assert_eq!(
+            decode_value(
+                serde_json::json!({"$bigint": "123456789012345678901234567890"}),
+                "int"
+            ),
+            serde_json::json!("123456789012345678901234567890")
+        );
+        assert_eq!(
+            decode_value(serde_json::json!({"$float": "NaN"}), "float"),
+            serde_json::json!("NaN")
+        );
+        assert_eq!(
+            decode_value(serde_json::json!(7), "int"),
+            serde_json::json!(7)
+        );
+    }
+
+    #[tokio::test]
+    async fn python_worker_evaluates_cells_end_to_end_when_host_has_cpython() {
+        let mut repl = match Repl::start().await {
+            Ok(repl) => repl,
+            Err(Error::Worker(message)) if message.contains("Python interpreter unavailable") => {
+                eprintln!("no CPython >= 3.12 on host; skipping worker e2e: {message}");
+                return;
+            }
+            Err(error) => panic!("unexpected worker start error: {error}"),
         };
-        assert_eq!(finished, serde_json::json!(42));
-        let HostRequest::Tool { name, arguments } =
-            decode_request("GROK_JAZ|tool|72656164|7b7d").unwrap()
-        else {
-            panic!("expected tool");
-        };
-        assert_eq!(name, "read");
-        assert_eq!(arguments, serde_json::json!({}));
-        assert!(decode_request("GROK_JAZ|tool|0|7b7d").is_err());
-        assert!(decode_request("GROK_JAZ|exec||").is_err());
+        let value = repl
+            .evaluate("x = 1 + 1\nx", &mut NoopCallback { finish: None })
+            .await
+            .unwrap();
+        assert_eq!(value.value, serde_json::json!(2));
+        let blocked = repl
+            .evaluate("import os", &mut NoopCallback { finish: None })
+            .await
+            .unwrap_err();
+        assert!(
+            blocked.to_string().contains("ImportDenied")
+                || blocked.to_string().contains("PolicyDenied"),
+            "{blocked}"
+        );
+        let rejected = repl
+            .evaluate("open('/etc/passwd')", &mut NoopCallback { finish: None })
+            .await
+            .unwrap_err();
+        assert!(
+            rejected.to_string().contains("PathDenied")
+                || rejected.to_string().to_lowercase().contains("policy"),
+            "{rejected}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod inspect_tests {
+    use super::*;
+    use crate::python_policy::JazPolicy;
+    use crate::python_runtime::{ProcessProber, automatic_candidates, discover};
+
+    #[tokio::test]
+    async fn inspect_reads_live_variable_without_user_code_when_host_has_cpython() {
+        if discover(None, &automatic_candidates(), &ProcessProber).is_err() {
+            eprintln!("no CPython >= 3.12 on host; skipping inspect e2e");
+            return;
+        }
+        let mut repl = Repl::start_with_policy(JazPolicy::default()).await.unwrap();
+        let mut callback = NoopCallback { finish: None };
+        repl.evaluate("seed = 7\nlabel = 'ok'", &mut callback)
+            .await
+            .unwrap();
+        let inspected = repl.inspect("seed").await.unwrap();
+        assert_eq!(inspected.value, serde_json::json!(7));
+        assert_eq!(
+            repl.inspect("label").await.unwrap().value,
+            serde_json::json!("ok")
+        );
+        let missing = repl.inspect("missing").await.unwrap_err();
+        assert!(missing.to_string().contains("NameError"), "{missing}");
     }
 }
