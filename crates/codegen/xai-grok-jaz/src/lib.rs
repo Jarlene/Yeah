@@ -2,11 +2,17 @@
 
 mod eval;
 mod isolation;
+pub mod python_policy;
+pub mod python_runtime;
 mod runtime;
 mod rust_toolchain;
 mod value_bindings;
 mod worker;
 
+pub use python_policy::{
+    JazPolicy, PolicyError, PolicyErrorCode, PolicyVerdict, default_allowed_attributes,
+    validate_source,
+};
 pub use worker::entry as repl_worker_entry;
 
 use std::collections::{BTreeMap, VecDeque};
