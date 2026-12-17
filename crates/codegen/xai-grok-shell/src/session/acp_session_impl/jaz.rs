@@ -559,13 +559,7 @@ impl SessionActor {
         let run = async {
             match command {
                 JazCommand::Code(code) => session.eval(code, host, cancel).await.map(render_eval),
-                JazCommand::Inspect(name) => {
-                    // Borrow the value so the variable's ownership stays with the session.
-                    session
-                        .eval(&format!("&{name}"), host, cancel)
-                        .await
-                        .map(render_eval)
-                }
+                JazCommand::Inspect(name) => session.inspect(name, cancel).await.map(render_eval),
                 JazCommand::Prompt(_) => {
                     let capture = capture.as_ref().expect("prompt capture was parsed");
                     session

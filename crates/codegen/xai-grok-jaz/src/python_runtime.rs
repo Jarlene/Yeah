@@ -97,6 +97,18 @@ pub struct ProcessProber;
 impl Prober for ProcessProber {
     fn probe(&self, path: &Path) -> Result<ProbeResult, ProbeFailure> {
         use std::process::Command;
+        let resolved = if path.is_absolute() || path.components().count() > 1 {
+            path.to_path_buf()
+        } else {
+            std::env::var_os("PATH")
+                .and_then(|paths| {
+                    std::env::split_paths(&paths)
+                        .map(|dir| dir.join(path))
+                        .find(|candidate| candidate.is_file())
+                })
+                .unwrap_or_else(|| path.to_path_buf())
+        };
+        let path = resolved.as_path();
         if !path.is_file() {
             return Err(ProbeFailure::new(
                 "python_override_invalid",
@@ -193,6 +205,17 @@ pub fn check_capabilities(path: &Path, result: &ProbeResult) -> Result<Interpret
     })
 }
 
+/// Resolve a bare candidate name through `PATH`; explicit paths stay as-is.
+fn resolve_candidate(candidate: &Path) -> Option<PathBuf> {
+    if candidate.is_absolute() || candidate.components().count() > 1 {
+        return candidate.is_file().then(|| candidate.to_path_buf());
+    }
+    let paths = std::env::var_os("PATH")?;
+    std::env::split_paths(&paths)
+        .map(|dir| dir.join(candidate))
+        .find(|path| path.is_file())
+}
+
 /// The list of automatic candidate paths, in priority order.
 pub fn automatic_candidates() -> Vec<PathBuf> {
     let mut candidates = vec![
@@ -248,6 +271,8 @@ pub fn discover(
     }
     let mut last_error = ProbeFailure::new("probe_failed", "no python interpreter candidates");
     for candidate in candidates {
+        let resolved = resolve_candidate(candidate);
+        let candidate = resolved.as_deref().unwrap_or(candidate);
         match prober.probe(candidate) {
             Ok(result) => match check_capabilities(candidate, &result) {
                 Ok(interpreter) => return Ok(interpreter),

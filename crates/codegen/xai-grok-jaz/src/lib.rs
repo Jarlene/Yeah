@@ -4,6 +4,7 @@ mod eval;
 mod isolation;
 pub mod python_policy;
 pub mod python_runtime;
+mod python_worker;
 mod runtime;
 mod rust_toolchain;
 mod value_bindings;
@@ -319,6 +320,22 @@ impl Session {
             .await
     }
 
+    /// Read a live Python variable without evaluating user code.
+    pub async fn inspect(
+        &mut self,
+        name: &str,
+        cancel: CancellationToken,
+    ) -> Result<Evaluation, Error> {
+        if !value_bindings::valid_inspect_name(name) {
+            return Err(Error::Evaluation(format!(
+                "{name:?} is not a valid Jaz variable name."
+            )));
+        }
+        runtime::Runner::new(Arc::new(NoopHost), cancel, self.limits, self.start_repl)
+            .inspect_user(&mut self.state, name)
+            .await
+    }
+
     pub async fn eval(
         &mut self,
         source: &str,
@@ -331,6 +348,15 @@ impl Session {
         runtime::Runner::new(host, cancel, self.limits, self.start_repl)
             .eval_user(&mut self.state, source)
             .await
+    }
+}
+
+struct NoopHost;
+
+#[async_trait]
+impl Host for NoopHost {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, String> {
+        Err("no model is available while inspecting a Jaz variable".into())
     }
 }
 
