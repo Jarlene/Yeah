@@ -7,6 +7,7 @@
 pub(crate) const WORKER_SCRIPT: &str = r##""""Jaz Python worker: one JSON frame per line on stdin/stdout."""
 import ast
 import builtins
+import ctypes
 import json
 import math
 import sys
@@ -145,12 +146,35 @@ class _OutputCapture:
         pass
 
 
+def _glob_match(pattern, name):
+    """Mirror the host's single-segment `*`/`?` glob match."""
+    p, n = 0, 0
+    star, mark = -1, 0
+    while n < len(name):
+        if p < len(pattern) and (pattern[p] == name[n] or pattern[p] == "?"):
+            p += 1
+            n += 1
+        elif p < len(pattern) and pattern[p] == "*":
+            star = p
+            mark = n
+            p += 1
+        elif star != -1:
+            p = star + 1
+            mark += 1
+            n = mark
+        else:
+            return False
+    while p < len(pattern) and pattern[p] == "*":
+        p += 1
+    return p == len(pattern)
+
+
 def _import_denied(name, policy):
     allowed = policy.get("allowed_imports") or []
-    if name in allowed:
-        return False
-    if name.split(".")[0] in allowed:
-        return False
+    root = name.split(".")[0]
+    for pattern in allowed:
+        if _glob_match(pattern, name) or _glob_match(pattern, root):
+            return False
     return True
 
 
@@ -198,7 +222,12 @@ def _run_eval(frame, namespace):
     saved_stdout, saved_stderr = sys.stdout, sys.stderr
     sys.stdout = capture
     sys.stderr = capture
-    timer = threading.Timer(timeout_ms / 1000.0, _raise_timeout)
+    main_thread_id = threading.get_ident()
+
+    def _inject_timeout():
+        _inject_async_exception(main_thread_id, _TimeoutInterrupt)
+
+    timer = threading.Timer(timeout_ms / 1000.0, _inject_timeout)
     timer.daemon = True
     timer.start()
     value = None
@@ -207,6 +236,8 @@ def _run_eval(frame, namespace):
         value = _execute(source, namespace)
     except _Finished as finished:
         value = finished.value
+    except _TimeoutInterrupt:
+        error = {"code": "Timeout", "message": "cell timed out after %d ms" % timeout_ms, "detail": {"timeout_ms": timeout_ms}}
     except JazError as jaz_error:
         error = {"code": jaz_error.code, "message": str(jaz_error), "detail": jaz_error.detail}
     except Exception as exc:
@@ -230,12 +261,19 @@ def _run_eval(frame, namespace):
                "output": capture.lines, "error": error, "finished": True})
 
 
-class _TimeoutInterrupt(Exception):
+class _TimeoutInterrupt(BaseException):
     pass
 
 
-def _raise_timeout():
-    raise _TimeoutInterrupt("cell timed out")
+def _inject_async_exception(thread_id, exc_type):
+    """Raise `exc_type` in `thread_id` on the next bytecode boundary."""
+    try:
+        set_async = ctypes.pythonapi.PyThreadState_SetAsyncExc
+        set_async.argtypes = [ctypes.c_ulong, ctypes.py_object]
+        set_async.restype = ctypes.c_int
+        return set_async(ctypes.c_ulong(thread_id), exc_type)
+    except Exception:
+        return 0
 
 
 def _jaz_loads(text):

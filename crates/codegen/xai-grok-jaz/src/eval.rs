@@ -18,7 +18,7 @@ use xai_tty_utils::{ProcessGroup, global_process_scope};
 
 use crate::isolation::isolated_python_command;
 use crate::python_policy::{JazPolicy, validate_source};
-use crate::python_runtime::{ProcessProber, discover};
+use crate::python_runtime::{ProcessProber, automatic_candidates, discover, python_override};
 use crate::python_worker::WORKER_SCRIPT;
 use crate::{Error, Evaluation};
 
@@ -133,9 +133,10 @@ impl Repl {
     }
 
     pub(crate) async fn start_with_policy(policy: JazPolicy) -> Result<Self, Error> {
+        let override_env = python_override();
         let interpreter = discover(
-            None,
-            &crate::python_runtime::automatic_candidates(),
+            override_env.as_deref(),
+            &automatic_candidates(),
             &ProcessProber,
         )
         .map_err(|failure| {
@@ -150,9 +151,24 @@ impl Repl {
             .map_err(worker_error)?;
         let script_path = scratch.path().join("worker.py");
         std::fs::write(&script_path, WORKER_SCRIPT).map_err(worker_error)?;
-        let mut command =
-            isolated_python_command(&interpreter.path, scratch.path(), &[], &[], &script_path)
-                .map_err(Error::Worker)?;
+        let read_roots: Vec<std::path::PathBuf> = policy
+            .allowed_read_paths
+            .iter()
+            .map(|pattern| sandbox_root(pattern))
+            .collect();
+        let write_roots: Vec<std::path::PathBuf> = policy
+            .allowed_write_paths
+            .iter()
+            .map(|pattern| sandbox_root(pattern))
+            .collect();
+        let mut command = isolated_python_command(
+            &interpreter.path,
+            scratch.path(),
+            &read_roots,
+            &write_roots,
+            &script_path,
+        )
+        .map_err(Error::Worker)?;
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -439,6 +455,8 @@ fn map_worker_error(error: WorkerErrorPayload) -> Error {
     match error.code.as_str() {
         "PolicyDenied" => Error::Evaluation(format!("PolicyDenied: {}", error.message)),
         "MemoryLimit" => Error::Limit("memory"),
+        "Timeout" => Error::TimedOut,
+        "Cancelled" => Error::Cancelled,
         _ => Error::Evaluation(format!("{}: {}", error.code, error.message)),
     }
 }
@@ -478,6 +496,17 @@ impl Drop for Repl {
     fn drop(&mut self) {
         let _ = self.group.kill();
         let _ = self.child.start_kill();
+    }
+}
+
+/// Translate a policy glob (`/tmp/jaz/*`) into the directory root granted to
+/// the OS sandbox. A bare directory keeps its own root.
+fn sandbox_root(pattern: &str) -> std::path::PathBuf {
+    let trimmed = pattern.trim_end_matches('*').trim_end_matches('/');
+    if trimmed.is_empty() {
+        std::path::PathBuf::from(pattern)
+    } else {
+        std::path::PathBuf::from(trimmed)
     }
 }
 
@@ -573,5 +602,136 @@ mod inspect_tests {
         );
         let missing = repl.inspect("missing").await.unwrap_err();
         assert!(missing.to_string().contains("NameError"), "{missing}");
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+    use crate::python_policy::JazPolicy;
+    use crate::python_runtime::{ProcessProber, automatic_candidates, discover};
+
+    #[tokio::test]
+    async fn cell_timeout_is_enforced_and_maps_to_timed_out() {
+        if discover(None, &automatic_candidates(), &ProcessProber).is_err() {
+            eprintln!("no CPython >= 3.12 on host; skipping timeout e2e");
+            return;
+        }
+        let policy = JazPolicy::default().with_timeout(Duration::from_millis(300));
+        let mut repl = Repl::start_with_policy(policy).await.unwrap();
+        let mut callback = NoopCallback { finish: None };
+        let error = tokio::time::timeout(
+            Duration::from_secs(5),
+            repl.evaluate("while True:\n    pass", &mut callback),
+        )
+        .await
+        .expect("timeout must fire before host budget")
+        .unwrap_err();
+        assert_eq!(error, Error::TimedOut);
+        // The worker stays alive for the next cell after an interrupted one.
+        let value = repl
+            .evaluate("1 + 1", &mut callback)
+            .await
+            .expect("worker survives a timed-out cell");
+        assert_eq!(value.value, serde_json::json!(2));
+    }
+}
+
+#[cfg(test)]
+mod policy_wiring_tests {
+    use super::*;
+    use crate::python_policy::JazPolicy;
+    use crate::python_runtime::{ProcessProber, automatic_candidates, discover};
+
+    #[test]
+    fn sandbox_root_strips_glob_suffix_for_sandbox_grant() {
+        assert_eq!(
+            sandbox_root("/tmp/jaz/*"),
+            std::path::PathBuf::from("/tmp/jaz")
+        );
+        assert_eq!(
+            sandbox_root("/tmp/jaz"),
+            std::path::PathBuf::from("/tmp/jaz")
+        );
+    }
+
+    #[tokio::test]
+    async fn glob_import_pattern_and_read_root_reach_worker_guard() {
+        if discover(None, &automatic_candidates(), &ProcessProber).is_err() {
+            eprintln!("no CPython >= 3.12 on host; skipping policy wiring e2e");
+            return;
+        }
+        let policy = JazPolicy {
+            allowed_imports: vec!["json.*".into()],
+            ..JazPolicy::default()
+        };
+        let mut repl = Repl::start_with_policy(policy).await.unwrap();
+        let mut callback = NoopCallback { finish: None };
+        let value = repl
+            .evaluate("import json.decoder\njson.decoder.__name__", &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(value.value, serde_json::json!("json.decoder"));
+        let blocked = repl
+            .evaluate("import math", &mut callback)
+            .await
+            .unwrap_err();
+        assert!(
+            blocked.to_string().contains("ImportDenied")
+                || blocked.to_string().contains("PolicyDenied"),
+            "{blocked}"
+        );
+    }
+
+    #[tokio::test]
+    async fn allowed_read_path_is_granted_in_sandbox_and_denied_otherwise() {
+        if discover(None, &automatic_candidates(), &ProcessProber).is_err() {
+            eprintln!("no CPython >= 3.12 on host; skipping read-root e2e");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let dir_path = dunce::canonicalize(dir.path()).unwrap();
+        let file = dir_path.join("data.txt");
+        std::fs::write(&file, "ok").unwrap();
+        let granted = JazPolicy {
+            allowed_read_paths: vec![format!("{}/*", dir_path.to_string_lossy())],
+            ..JazPolicy::default()
+        };
+        let mut repl = Repl::start_with_policy(granted).await.unwrap();
+        let mut callback = NoopCallback { finish: None };
+        let path = file.to_string_lossy().replace('\\', "\\");
+        let value = repl
+            .evaluate(&format!("open({path:?}).read()"), &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(value.value, serde_json::json!("ok"));
+        let mut denied = Repl::start_with_policy(JazPolicy::default()).await.unwrap();
+        let error = denied
+            .evaluate(&format!("open({path:?}).read()"), &mut callback)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("PathDenied"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod override_tests {
+    use super::*;
+    use crate::python_policy::JazPolicy;
+
+    #[tokio::test]
+    async fn invalid_jaz_python_override_fails_without_fallback() {
+        // SAFETY: this test owns the process environment for its duration.
+        unsafe { std::env::set_var("JAZ_PYTHON", "/nonexistent/jaz-python") };
+        let error = Repl::start_with_policy(JazPolicy::default())
+            .await
+            .err()
+            .expect("an invalid JAZ_PYTHON must not fall back to auto-discovery");
+        unsafe { std::env::remove_var("JAZ_PYTHON") };
+        assert!(
+            error.to_string().contains("JAZ_PYTHON")
+                || error.to_string().contains("does not exist"),
+            "{error}"
+        );
     }
 }
