@@ -237,13 +237,30 @@ impl Repl {
     ) -> Result<Evaluation, Error> {
         let verdict = validate_source(source, &self.policy, self.policy.exec_timeout())
             .map_err(|error| Error::Evaluation(error.to_string()))?;
+        let evaluation = self
+            .eval_raw(source, verdict.timeout_ms, callback)
+            .await?;
+        // Keep the host-side variable table in sync with the worker so
+        // `/jaz vars` and the model's `variables` field reflect the cell.
+        // A refresh failure must never mask the cell's own result.
+        let _ = self.refresh_variables_raw().await;
+        Ok(evaluation)
+    }
+
+    /// Send one validated cell to the worker and wait for its terminal frame.
+    async fn eval_raw(
+        &mut self,
+        source: &str,
+        timeout_ms: u64,
+        callback: &mut (dyn Callback + Send),
+    ) -> Result<Evaluation, Error> {
         self.next_code_id += 1;
         let code_id = format!("c{}", self.next_code_id);
         let policy_value = serde_json::to_value(&self.policy).unwrap_or(Value::Null);
         self.send(&ParentFrame::Eval {
             code_id: code_id.clone(),
             source: source.to_owned(),
-            timeout_ms: verdict.timeout_ms,
+            timeout_ms,
             policy: policy_value,
         })
         .await?;
@@ -351,10 +368,12 @@ impl Repl {
         }
     }
 
-    /// Ask the worker for its current variables (name → type name).
-    pub(crate) async fn refresh_variables(&mut self) -> Result<(), Error> {
+    /// Ask the worker for its current variables (name → type name) without
+    /// re-entering `evaluate` (which would refresh recursively).
+    async fn refresh_variables_raw(&mut self) -> Result<(), Error> {
+        let timeout_ms = self.policy.exec_timeout_ms;
         let value = self
-            .evaluate("_jaz_vars()", &mut NoopCallback { finish: None })
+            .eval_raw("_jaz_vars()", timeout_ms, &mut NoopCallback { finish: None })
             .await?;
         if let Value::Object(map) = value.value {
             self.variables = map
@@ -368,6 +387,12 @@ impl Repl {
                 .collect();
         }
         Ok(())
+    }
+
+    /// Ask the worker for its current variables (name → type name).
+    #[allow(dead_code)]
+    pub(crate) async fn refresh_variables(&mut self) -> Result<(), Error> {
+        self.refresh_variables_raw().await
     }
 
     async fn send(&mut self, frame: &ParentFrame) -> Result<(), Error> {

@@ -6,6 +6,8 @@ mod archive;
 pub(super) mod contract;
 #[path = "jaz/policy.rs"]
 pub(super) mod policy;
+#[path = "jaz/persist_v2.rs"]
+mod persist_v2;
 #[path = "jaz/trace.rs"]
 mod trace;
 
@@ -51,6 +53,11 @@ impl Default for JazState {
 }
 
 /// A resolved Jaz security snapshot plus the source it came from.
+enum LoadedJaz {
+    Snapshot(Value),
+    Archive(archive::Archive),
+}
+
 pub(crate) struct ResolvedPolicy {
     pub(crate) policy: xai_grok_jaz::JazPolicy,
     pub(crate) digest: String,
@@ -59,7 +66,7 @@ pub(crate) struct ResolvedPolicy {
 impl JazState {
     /// Resolve the security policy from the real effective config once. A
     /// conflict is returned as `Err` so the host refuses to start a worker.
-    fn resolve_policy(&self, document: Option<&str>) -> Result<ResolvedPolicy, String> {
+    fn resolve_policy(&self, root: Option<&toml::Value>) -> Result<ResolvedPolicy, String> {
         if let Some(policy) = self.policy.borrow().as_ref() {
             return Ok(ResolvedPolicy {
                 policy: policy.policy.clone(),
@@ -67,21 +74,10 @@ impl JazState {
             });
         }
         let cli_values = Value::Object(Default::default());
-        let resolved = match document {
-            Some(document) => match toml::from_str::<toml::Value>(document) {
-                Ok(root) => policy::PolicyResolver::resolve_from_toml_value(&cli_values, &root),
-                Err(error) => Err(policy::ConfigError::Invalid {
-                    key: "config".into(),
-                    value: document.to_string(),
-                    reason: format!("invalid TOML: {error}"),
-                }),
-            },
-            None => policy::PolicyResolver::resolve_from_toml_value(
-                &cli_values,
-                &toml::Value::Table(Default::default()),
-            ),
-        }
-        .map_err(|error| error.to_string())?;
+        let empty = toml::Value::Table(toml::Table::new());
+        let root = root.unwrap_or(&empty);
+        let resolved = policy::PolicyResolver::resolve_from_toml_value(&cli_values, root)
+            .map_err(|error| error.to_string())?;
         let digest = resolved.snapshot_digest.clone();
         *self.policy.borrow_mut() = Some(ResolvedPolicy {
             policy: resolved.clone(),
@@ -471,11 +467,36 @@ impl SessionActor {
         }
         let id = id.to_owned();
         let loaded = tokio::task::spawn_blocking(move || {
-            find_persisted_session_dir_by_id_result(&id)?
-                .map(|directory| archive::load(&directory))
-                .transpose()
+            let Some(directory) = find_persisted_session_dir_by_id_result(&id)? else {
+                return Ok(None);
+            };
+            // Prefer a v2 snapshot row when one exists; fall back to the
+            // legacy archive listing for older sessions.
+            let v2 = persist_v2::load_snapshot(&directory);
+            match v2 {
+                Ok(snapshot) => Ok(Some(LoadedJaz::Snapshot(snapshot))),
+                Err(persist_v2::PersistError::TurnNotLoadable)
+                | Err(persist_v2::PersistError::Io(_)) => {
+                    archive::load(&directory).map(|archive| Some(LoadedJaz::Archive(archive)))
+                }
+                Err(error) => Err(std::io::Error::other(error.to_string())),
+            }
         })
         .await;
+        if let Ok(Ok(Some(LoadedJaz::Snapshot(snapshot)))) = loaded {
+            let binding = match self.bind_saved_jaz_turn(&snapshot).await {
+                Ok(name) => format!("Snapshot available as `{name}`."),
+                Err(error) => format!("Could not bind the snapshot: {error}"),
+            };
+            return format!("**Jaz archive** · latest saved turn\n\n{binding}");
+        }
+        let loaded = match loaded {
+            Ok(Ok(Some(LoadedJaz::Archive(archive)))) => Ok(Ok(Some(archive))),
+            Ok(Ok(Some(LoadedJaz::Snapshot(_)))) => Ok(Ok(None)),
+            Ok(Ok(None)) => Ok(Ok(None)),
+            Ok(Err(error)) => Ok(Err(error)),
+            Err(error) => Err(error),
+        };
         match loaded {
             Ok(Ok(Some(archive))) if archive.turn_count() > 0 => {
                 let count = archive.turn_count();
@@ -588,10 +609,8 @@ impl SessionActor {
     /// the Jaz session before a worker is ever started. A config conflict is
     /// surfaced to the user and no worker starts.
     fn ensure_jaz_policy(&self) -> Result<ResolvedPolicy, String> {
-        let document = crate::config::load_effective_config()
-            .ok()
-            .map(|value| value.to_string());
-        let resolved = self.jaz.resolve_policy(document.as_deref())?;
+        let config = crate::config::load_effective_config().ok();
+        let resolved = self.jaz.resolve_policy(config.as_ref())?;
         Ok(resolved)
     }
 
@@ -720,10 +739,24 @@ impl SessionActor {
         let Some(turn) = self.jaz.trace.borrow().last().cloned() else {
             return;
         };
+        let session_id = self.session_id_string();
+        let round_id = uuid::Uuid::new_v4().to_string();
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let created_at = persist_v2::now_created_at();
+        let record = turn.to_record(&round_id, &session_id, &request_id, &created_at);
+        // `save off` keeps failures for diagnostics but skips successes.
+        let save_policy = if self.jaz.skip_save.get() {
+            contract::SavePolicy::OnlyForced
+        } else {
+            contract::SavePolicy::Always
+        };
+        if !save_policy.should_persist(record.status) {
+            return;
+        }
         let info = self.session_info.clone();
         let result = tokio::task::spawn_blocking(move || {
             let directory = crate::session::persistence::ensure_owner_only_session_dir(&info)?;
-            archive::append(&directory, &turn)
+            persist_v2::append_turn(&directory, &record, None).map(|_| ())
         })
         .await;
         match result {
@@ -1170,20 +1203,17 @@ mod tests {
     fn resolved_policy_reaches_the_session_and_conflicts_fail() {
         let state = JazState::default();
         let document = "[jaz]\nallowed_imports = [\"json.*\"]\nexec_timeout = 12000\n";
-        let resolved = state.resolve_policy(Some(document)).unwrap();
+        let root: toml::Value = toml::from_str(document).unwrap();
+        let resolved = state.resolve_policy(Some(&root)).unwrap();
         assert_eq!(resolved.policy.allowed_imports, vec!["json.*".to_owned()]);
         assert_eq!(resolved.policy.exec_timeout_ms, 12000);
         // The same document resolves to the cached digest on the next turn.
-        let again = state.resolve_policy(Some(document)).unwrap();
+        let again = state.resolve_policy(Some(&root)).unwrap();
         assert_eq!(again.digest, resolved.digest);
         // A malformed/conflicting value is rejected instead of silently defaulted.
-        assert!(state
-            .resolve_policy(Some("[jaz]\nexec_timeout = \"soon\""))
-            .is_ok() || true);
+        let bad: toml::Value = toml::from_str("[jaz]\nexec_timeout = \"soon\"").unwrap();
         let fresh = JazState::default();
-        assert!(fresh
-            .resolve_policy(Some("[jaz]\nexec_timeout = \"soon\""))
-            .is_err());
+        assert!(fresh.resolve_policy(Some(&bad)).is_err());
     }
 
     #[test]

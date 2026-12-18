@@ -141,9 +141,68 @@ impl TraceTurn {
         }
     }
 
+    /// Convert this finished turn into the v2 persistence contract.
+    pub(super) fn to_record(
+        &self,
+        round_id: &str,
+        session_id: &str,
+        request_id: &str,
+        created_at: &str,
+    ) -> super::contract::TurnRecord {
+        use super::contract::{
+            StepOutcome, StepRecord, TurnOutcome, TurnRecord, TurnResult,
+        };
+        let completed = self.steps.iter().all(|step| step.outcome.is_some());
+        let status = match &self.result {
+            Some(Ok(_)) if completed => TurnOutcome::Success,
+            Some(Err(error)) if error.contains("cancelled") => TurnOutcome::Cancelled,
+            Some(Err(error)) if error.contains("timed out") || error.contains("TimedOut") => {
+                TurnOutcome::TimedOut
+            }
+            _ => TurnOutcome::Failed,
+        };
+        let steps = self
+            .steps
+            .iter()
+            .map(|step| StepRecord {
+                depth: step.depth,
+                source: step.source.clone(),
+                outcome: match &step.outcome {
+                    Some(Outcome::Completed { value, output }) => StepOutcome::Completed {
+                        value: value.clone(),
+                        output: output.clone(),
+                        error: None,
+                    },
+                    Some(Outcome::Failed { error }) => StepOutcome::Failed {
+                        error: error.clone(),
+                        output: Vec::new(),
+                    },
+                    None => StepOutcome::Pending,
+                },
+            })
+            .collect();
+        let result = match &self.result {
+            Some(Ok(message)) => TurnResult::success(message.clone()),
+            Some(Err(error)) => TurnResult::failure(error.clone()),
+            None => TurnResult::failure("turn did not finish"),
+        };
+        TurnRecord {
+            round_id: round_id.to_owned(),
+            session_id: session_id.to_owned(),
+            request_id: request_id.to_owned(),
+            input: self.input.clone(),
+            manual: self.manual,
+            status,
+            steps,
+            result,
+            error_code: None,
+            created_at: created_at.to_owned(),
+        }
+    }
+
     pub(super) fn steps_markdown(&self) -> String {
         if self.steps.is_empty() {
-            return "The last Jaz turn ran no Rust cells.".to_owned();
+            return "The last Jaz turn ran no Python cells.".to_owned();
         }
         let mut markdown = "**Jaz steps**".to_owned();
         for (index, step) in self.steps.iter().enumerate() {
@@ -243,7 +302,7 @@ mod tests {
         trace.begin("return after a long task", false);
         start(&mut trace, 0, "pending()");
         assert!(trace.last_steps().contains("Cell did not complete."));
-        trace.begin("manual Rust", true);
+        trace.begin("manual Python", true);
         assert!(!trace.last_steps().contains("pending()"));
         trace.reset();
         assert!(trace.last().is_none());

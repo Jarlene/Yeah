@@ -146,19 +146,11 @@ impl Runner {
 
     async fn child(&self, task: &str, inputs: Value, depth: usize) -> Result<Value, Error> {
         self.remaining()?;
-        if depth > self.limits.depth {
-            return Err(Error::DepthLimit);
-        }
-        if *self.model_calls.lock().expect("model budget available") >= self.limits.model_calls {
-            return Err(Error::ModelBudget);
-        }
+        let used = *self.model_calls.lock().expect("model budget available");
+        crate::invoke::validate_invoke(task, &inputs, depth, &self.limits, used, false)?;
         let input_object = inputs
             .as_object()
             .ok_or_else(|| Error::Evaluation("invoke inputs must be a JSON object".into()))?;
-        if task.len() > MAX_CELL_BYTES {
-            return Err(Error::Limit("prompt size"));
-        }
-        check_value_size(&inputs)?;
         let mut state = State::default();
         let input_cell = child_inputs_source(input_object)?;
         self.evaluate(&mut state, &input_cell, depth).await?;

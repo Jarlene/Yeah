@@ -1,6 +1,7 @@
 //! Jaz's model, code, and observation loop with an isolated CPython REPL.
 
 mod eval;
+mod invoke;
 mod isolation;
 pub mod python_policy;
 pub mod python_runtime;
