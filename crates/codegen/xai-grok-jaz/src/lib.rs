@@ -1,13 +1,18 @@
-//! Jaz's model, code, and observation loop with an Evcxr Rust REPL.
+//! Jaz's model, code, and observation loop with an isolated CPython REPL.
 
 mod eval;
+mod invoke;
 mod isolation;
+pub mod python_policy;
+pub mod python_runtime;
+mod python_worker;
 mod runtime;
-mod rust_toolchain;
 mod value_bindings;
-mod worker;
 
-pub use worker::entry as repl_worker_entry;
+pub use python_policy::{
+    JazPolicy, PolicyError, PolicyErrorCode, PolicyVerdict, default_allowed_attributes,
+    validate_source,
+};
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -200,6 +205,7 @@ pub struct Session {
     state: State,
     last_result: Option<Value>,
     limits: Limits,
+    policy: JazPolicy,
     start_repl: runtime::ReplFactory,
 }
 
@@ -209,7 +215,8 @@ impl Default for Session {
             state: State::default(),
             last_result: None,
             limits: Limits::default(),
-            start_repl: runtime::start_repl,
+            policy: JazPolicy::default(),
+            start_repl: runtime::start_repl(),
         }
     }
 }
@@ -220,6 +227,28 @@ impl Session {
             limits,
             ..Self::default()
         }
+    }
+
+    /// Use a resolved security snapshot for every worker this session spawns.
+    pub fn with_policy(mut self, policy: JazPolicy) -> Self {
+        self.policy = policy.clone();
+        self.start_repl = runtime::start_repl_with_policy(policy);
+        self
+    }
+
+    fn start_repl_clone(&self) -> runtime::ReplFactory {
+        std::sync::Arc::clone(&self.start_repl)
+    }
+
+    pub fn policy(&self) -> &JazPolicy {
+        &self.policy
+    }
+
+    /// Carry live REPL state from another session (used when a resolved
+    /// policy replaces the default session without dropping variables).
+    pub fn copy_state_from(&mut self, other: &mut Session) {
+        self.state = std::mem::take(&mut other.state);
+        self.last_result = other.last_result.take();
     }
 
     pub fn variables(&self) -> &BTreeMap<String, Value> {
@@ -260,7 +289,7 @@ impl Session {
         if task.len() > runtime::MAX_CELL_BYTES {
             return Err(Error::Limit("prompt size"));
         }
-        let result = runtime::Runner::new(host, cancel, self.limits, self.start_repl)
+        let result = runtime::Runner::new(host, cancel, self.limits, self.start_repl_clone())
             .prompt(&mut self.state, task, expected, 0, None)
             .await?;
         self.last_result = Some(result.clone());
@@ -283,7 +312,7 @@ impl Session {
         if let Some(name) = name {
             value_bindings::validate_name(name)?;
         }
-        let runner = runtime::Runner::new(host, cancel, self.limits, self.start_repl);
+        let runner = runtime::Runner::new(host, cancel, self.limits, self.start_repl_clone());
         let result = runner
             .prompt(&mut self.state, task, expected, 0, None)
             .await?;
@@ -308,8 +337,24 @@ impl Session {
         if source.len() > runtime::MAX_CELL_BYTES {
             return Err(Error::Limit("data binding size"));
         }
-        runtime::Runner::new(host, cancel, self.limits, self.start_repl)
+        runtime::Runner::new(host, cancel, self.limits, self.start_repl_clone())
             .eval_binding(&mut self.state, &source)
+            .await
+    }
+
+    /// Read a live Python variable without evaluating user code.
+    pub async fn inspect(
+        &mut self,
+        name: &str,
+        cancel: CancellationToken,
+    ) -> Result<Evaluation, Error> {
+        if !value_bindings::valid_inspect_name(name) {
+            return Err(Error::Evaluation(format!(
+                "{name:?} is not a valid Jaz variable name."
+            )));
+        }
+        runtime::Runner::new(Arc::new(NoopHost), cancel, self.limits, self.start_repl_clone())
+            .inspect_user(&mut self.state, name)
             .await
     }
 
@@ -322,9 +367,18 @@ impl Session {
         if source.len() > runtime::MAX_CELL_BYTES {
             return Err(Error::Limit("code cell size"));
         }
-        runtime::Runner::new(host, cancel, self.limits, self.start_repl)
+        runtime::Runner::new(host, cancel, self.limits, self.start_repl_clone())
             .eval_user(&mut self.state, source)
             .await
+    }
+}
+
+struct NoopHost;
+
+#[async_trait]
+impl Host for NoopHost {
+    async fn complete(&self, _messages: &[Message]) -> Result<String, String> {
+        Err("no model is available while inspecting a Jaz variable".into())
     }
 }
 

@@ -91,24 +91,26 @@ previously launched executable in place on macOS.
 ## Jaz coding console
 
 Enter `/jaz` in a Grok Build session to open Jaz. Prompts ask the current Grok model
-to write and run Rust in an isolated Evcxr REPL. The model sees each cell's output
-before writing the next cell, and you can use the same variables from `/jaz code`.
-The TUI shows the Rust code as the model writes it, followed by each cell's
-output or compiler diagnostics and the final task result.
+to write and run Python in an isolated CPython REPL (3.12+). The model sees each
+cell's output before writing the next cell, and you can use the same variables
+from `/jaz code`. The TUI shows the Python code as the model writes it, followed
+by each cell's output or traceback and the final task result.
 Jaz uses the active model's output limit. If generation reaches the limit, Jaz
 asks for a shorter, complete cell within the current turn's budget. Only
 completed cells are sent to the REPL.
 
-Grok Build embeds the standard-library sources for Rust 1.94.0. Install the
-compiler and Cargo with `rustup toolchain install 1.94.0 --profile minimal`.
-Jaz uses the embedded sources when that compiler has no `rust-src` component.
-To use another compiler, install its own `rust-src` component and optionally
-set `GROK_JAZ_RUST_SYSROOT` to the absolute path of that toolchain.
-Jaz runs under Seatbelt on macOS and requires Bubblewrap (`bwrap`) on Linux.
+Jaz discovers the interpreter from `JAZ_PYTHON` (absolute path), then
+`python3.12`, `python3`, and well-known install locations. A non-empty
+`JAZ_PYTHON` that is invalid fails instead of falling back. Jaz runs under
+Seatbelt on macOS and requires Bubblewrap (`bwrap`) on Linux. Security keys
+(`allowed_imports`, `allowed_read_paths`, `allowed_write_paths`,
+`allowed_attributes`, `exec_timeout`, `allow_timeout_pragma`,
+`exec_memory_limit`) are read from the `[jaz]` table of the effective config;
+conflicting or invalid values refuse to start the worker.
 
 ```text
 /jaz
-/jaz code let items = [2, 4, 6];
+/jaz code items = [2, 4, 6]
 total: int <- Calculate the sum of items.
 ?total
 /jaz steps
@@ -117,19 +119,18 @@ total: int <- Calculate the sum of items.
 ```
 
 Use `/jaz <task>` to run a task from regular chat. In Jaz mode, enter `!` to
-switch between prompts and raw Rust. The latest prompt result is available as
-`jaz_last` in Rust and `?_` in the console. `/jaz clear` starts a fresh
-conversation and preserves the Rust namespace. `/jaz reset` clears both.
+switch between prompts and raw Python. The latest prompt result is available as
+`jaz_last` in Python and `?_` in the console. `/jaz clear` starts a fresh
+conversation and preserves the Python namespace. `/jaz reset` clears both.
 
 `/jaz load` lists saved Jaz sessions for the workspace. `/jaz load <session-id>`
 shows the latest saved turn and binds a data snapshot as `prev`, `prev2`, and
 so on. Add a turn number to select another turn. Grok saves these traces in its
 session directory. Use `/jaz save off` to disable new Jaz trace records for the
-current session. The Rust namespace lives in the running process.
+current session. The Python namespace lives in the running worker process.
 
-File and terminal requests use the
-session's tool permissions. Press `Ctrl+C` to cancel the current turn. Cancelling
-during a Rust cell restarts its REPL on the next evaluation.
+Jaz never offers host tools. Press `Ctrl+C` to cancel the current turn.
+Cancelling during a Python cell restarts its REPL on the next evaluation.
 
 The console follows the model and REPL design of
 [Jaz 0.2.1](https://github.com/jaz-lang/jaz/tree/c603f5cc912458338f003c29929d5fdb5def1b04).
@@ -151,7 +152,7 @@ MCP servers, skills, plugins, hooks, headless mode, sandboxing, and more.
 | `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` binary |
 | `crates/codegen/xai-grok-pager` | The TUI: scrollback, prompt, modals, rendering |
 | `crates/codegen/xai-grok-shell` | Agent runtime + leader/stdio/headless entry points |
-| `crates/codegen/xai-grok-jaz` | Jaz model loop, Evcxr worker, and budgets |
+| `crates/codegen/xai-grok-jaz` | Jaz model loop, isolated CPython worker, and budgets |
 | `crates/codegen/xai-grok-tools` | Tool implementations (terminal, file edit, search, ...) |
 | `crates/codegen/xai-grok-workspace` | Host filesystem, VCS, execution, checkpoints |
 | `crates/codegen/...` | The rest of the CLI crate closure (config, MCP, markdown, sandbox, ...) |
