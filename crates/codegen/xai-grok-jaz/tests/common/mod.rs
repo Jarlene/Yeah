@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use xai_grok_jaz::{
-    Error, Event, Evaluation, Host, Limits, Message, ModelReply, Role, Session, ToolSpec, ValueType,
+    Error, Evaluation, Event, Host, Limits, Message, ModelReply, Role, Session, ToolSpec, ValueType,
 };
 
 /// Deterministic replacement for the sampling client used by shell tests.
@@ -96,7 +96,9 @@ impl Host for MockSampler {
             .lock()
             .unwrap()
             .push((name.into(), arguments));
-        Err(format!("tool `{name}` is unavailable in the offline fixture"))
+        Err(format!(
+            "tool `{name}` is unavailable in the offline fixture"
+        ))
     }
 
     fn event(&self, event: Event) {

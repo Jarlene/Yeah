@@ -237,12 +237,24 @@ impl Repl {
     ) -> Result<Evaluation, Error> {
         let verdict = validate_source(source, &self.policy, self.policy.exec_timeout())
             .map_err(|error| Error::Evaluation(error.to_string()))?;
-        let evaluation = self
-            .eval_raw(source, verdict.timeout_ms, callback)
-            .await?;
+        let evaluation = self.eval_raw(source, verdict.timeout_ms, callback).await?;
         // Keep the host-side variable table in sync with the worker so
         // `/jaz vars` and the model's `variables` field reflect the cell.
         // A refresh failure must never mask the cell's own result.
+        let _ = self.refresh_variables_raw().await;
+        Ok(evaluation)
+    }
+
+    /// Evaluate a host-generated binding cell without the user-cell policy
+    /// check. The source is built from validated names and escaped literals,
+    /// so assigning reserved names like `jaz_last` or `prev` is intentional.
+    pub(crate) async fn evaluate_binding(
+        &mut self,
+        source: &str,
+        callback: &mut (dyn Callback + Send),
+    ) -> Result<Evaluation, Error> {
+        let timeout_ms = self.policy.exec_timeout_ms;
+        let evaluation = self.eval_raw(source, timeout_ms, callback).await?;
         let _ = self.refresh_variables_raw().await;
         Ok(evaluation)
     }
@@ -373,7 +385,11 @@ impl Repl {
     async fn refresh_variables_raw(&mut self) -> Result<(), Error> {
         let timeout_ms = self.policy.exec_timeout_ms;
         let value = self
-            .eval_raw("_jaz_vars()", timeout_ms, &mut NoopCallback { finish: None })
+            .eval_raw(
+                "_jaz_vars()",
+                timeout_ms,
+                &mut NoopCallback { finish: None },
+            )
             .await?;
         if let Value::Object(map) = value.value {
             self.variables = map
@@ -681,6 +697,32 @@ mod policy_wiring_tests {
     }
 
     #[tokio::test]
+    async fn host_generated_bindings_can_assign_reserved_names() {
+        if discover(None, &automatic_candidates(), &ProcessProber).is_err() {
+            eprintln!("no CPython >= 3.12 on host; skipping binding e2e");
+            return;
+        }
+        let mut repl = Repl::start_with_policy(JazPolicy::default()).await.unwrap();
+        let mut callback = NoopCallback { finish: None };
+        repl.evaluate_binding("jaz_last = 42\nanswer = jaz_last", &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(
+            repl.variables().get("jaz_last"),
+            Some(&serde_json::json!("int"))
+        );
+        assert_eq!(
+            repl.variables().get("answer"),
+            Some(&serde_json::json!("int"))
+        );
+        let rejected = repl
+            .evaluate("jaz_last = 1", &mut callback)
+            .await
+            .unwrap_err();
+        assert!(rejected.to_string().contains("InputRebind"), "{rejected}");
+    }
+
+    #[tokio::test]
     async fn glob_import_pattern_and_read_root_reach_worker_guard() {
         if discover(None, &automatic_candidates(), &ProcessProber).is_err() {
             eprintln!("no CPython >= 3.12 on host; skipping policy wiring e2e");
@@ -764,9 +806,9 @@ mod override_tests {
 #[cfg(test)]
 mod session_policy_tests {
     use super::*;
+    use crate::NoopHost;
     use crate::python_policy::JazPolicy;
     use crate::python_runtime::{ProcessProber, automatic_candidates, discover};
-    use crate::NoopHost;
     use tokio_util::sync::CancellationToken;
 
     #[tokio::test]
@@ -783,7 +825,11 @@ mod session_policy_tests {
         assert_eq!(session.policy().allowed_imports, vec!["json.*".to_owned()]);
         let host = Arc::new(NoopHost);
         let value = session
-            .eval("import json.decoder\njson.decoder.__name__", host.clone(), CancellationToken::new())
+            .eval(
+                "import json.decoder\njson.decoder.__name__",
+                host.clone(),
+                CancellationToken::new(),
+            )
             .await
             .unwrap();
         assert_eq!(value.value, serde_json::json!("json.decoder"));
@@ -792,8 +838,60 @@ mod session_policy_tests {
             .await
             .unwrap_err();
         assert!(
-            blocked.to_string().contains("ImportDenied") || blocked.to_string().contains("PolicyDenied"),
+            blocked.to_string().contains("ImportDenied")
+                || blocked.to_string().contains("PolicyDenied"),
             "{blocked}"
+        );
+    }
+
+    struct OneCellHost;
+
+    #[async_trait::async_trait]
+    impl crate::Host for OneCellHost {
+        async fn complete(&self, _messages: &[crate::Message]) -> Result<String, String> {
+            Ok("finish(42)".into())
+        }
+    }
+
+    #[tokio::test]
+    async fn session_host_bindings_assign_reserved_names_through_real_worker() {
+        if discover(None, &automatic_candidates(), &ProcessProber).is_err() {
+            eprintln!("no CPython >= 3.12 on host; skipping session binding e2e");
+            return;
+        }
+        let mut session = crate::Session::default().with_policy(JazPolicy::default());
+        let host = Arc::new(OneCellHost);
+        let value = session
+            .prompt_capture(
+                "Return 42",
+                crate::ValueType::Integer,
+                Some("answer"),
+                host.clone(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value, serde_json::json!(42));
+        assert_eq!(
+            session.variables().get("jaz_last"),
+            Some(&serde_json::json!("int"))
+        );
+        assert_eq!(
+            session.variables().get("answer"),
+            Some(&serde_json::json!("int"))
+        );
+        session
+            .bind_data(
+                "prev",
+                &serde_json::json!("snapshot"),
+                host,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            session.variables().get("prev"),
+            Some(&serde_json::json!("str"))
         );
     }
 }

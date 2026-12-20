@@ -8,8 +8,8 @@ use common::{
     assert_zero_tools, baseline_session, plain_chat_messages, sample_json_inputs, with_timeout,
 };
 use serde_json::json;
-use std::time::Duration;
 use std::sync::Arc;
+use std::time::Duration;
 use xai_grok_jaz::{Error, Host, Message, ModelReply, Role, Session, ValueType};
 
 /// A plain chat request is just a list of messages; the Jaz fixtures never
@@ -88,7 +88,9 @@ async fn truncated_reply_is_not_executed() {
     assert_eq!(requests.len(), sampler.completion_count());
     for request in &requests {
         assert!(
-            request.iter().all(|message| !message.content.contains("{\"tool_calls\"")),
+            request
+                .iter()
+                .all(|message| !message.content.contains("{\"tool_calls\"")),
             "Jaz request shape stays message-only"
         );
     }

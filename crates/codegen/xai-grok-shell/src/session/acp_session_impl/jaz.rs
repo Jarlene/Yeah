@@ -4,10 +4,10 @@
 mod archive;
 #[path = "jaz/contract.rs"]
 pub(super) mod contract;
-#[path = "jaz/policy.rs"]
-pub(super) mod policy;
 #[path = "jaz/persist_v2.rs"]
 mod persist_v2;
+#[path = "jaz/policy.rs"]
+pub(super) mod policy;
 #[path = "jaz/trace.rs"]
 mod trace;
 

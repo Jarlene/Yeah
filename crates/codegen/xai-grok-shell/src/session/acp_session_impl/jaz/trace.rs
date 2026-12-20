@@ -149,9 +149,7 @@ impl TraceTurn {
         request_id: &str,
         created_at: &str,
     ) -> super::contract::TurnRecord {
-        use super::contract::{
-            StepOutcome, StepRecord, TurnOutcome, TurnRecord, TurnResult,
-        };
+        use super::contract::{StepOutcome, StepRecord, TurnOutcome, TurnRecord, TurnResult};
         let completed = self.steps.iter().all(|step| step.outcome.is_some());
         let status = match &self.result {
             Some(Ok(_)) if completed => TurnOutcome::Success,

@@ -196,10 +196,7 @@ pub(super) fn append_turn(
     line.push(b'\n');
     rotate_if_needed(session_dir, actual, line.len() as u64)?;
     let path = session_dir.join(TURNS_FILE);
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)?;
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
     file.write_all(&line)?;
     file.sync_all()?;
     Ok(current_version(session_dir))
@@ -279,10 +276,8 @@ pub(super) fn now_created_at() -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::contract::{StepOutcome, StepRecord, TurnOutcome, TurnRecord, TurnResult};
     use super::*;
-    use super::super::contract::{
-        StepRecord, StepOutcome, TurnOutcome, TurnRecord, TurnResult,
-    };
     use serde_json::json;
 
     fn session_dir() -> tempfile::TempDir {
@@ -333,19 +328,32 @@ mod tests {
         assert_eq!(load_snapshot(dir.path()).unwrap(), json!({"ok": "1"}));
         // A stale expected version is a conflict and leaves the row intact.
         let before = fs::read_to_string(dir.path().join(TURNS_FILE)).unwrap();
-        let error = append_turn(dir.path(), &record("r2", TurnOutcome::Success), Some(0)).unwrap_err();
+        let error =
+            append_turn(dir.path(), &record("r2", TurnOutcome::Success), Some(0)).unwrap_err();
         assert!(matches!(error, PersistError::Conflict { .. }), "{error}");
-        assert_eq!(fs::read_to_string(dir.path().join(TURNS_FILE)).unwrap(), before);
+        assert_eq!(
+            fs::read_to_string(dir.path().join(TURNS_FILE)).unwrap(),
+            before
+        );
     }
 
     #[test]
     fn failed_turn_is_not_loadable_and_corrupt_rows_are_skipped() {
         let dir = session_dir();
         append_turn(dir.path(), &record("r1", TurnOutcome::Failed), None).unwrap();
-        assert_eq!(load_snapshot(dir.path()), Err(PersistError::TurnNotLoadable));
-        let mut file = OpenOptions::new().append(true).open(dir.path().join(TURNS_FILE)).unwrap();
+        assert_eq!(
+            load_snapshot(dir.path()),
+            Err(PersistError::TurnNotLoadable)
+        );
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(TURNS_FILE))
+            .unwrap();
         file.write_all(b"{not json\n").unwrap();
-        assert_eq!(load_snapshot(dir.path()), Err(PersistError::TurnNotLoadable));
+        assert_eq!(
+            load_snapshot(dir.path()),
+            Err(PersistError::TurnNotLoadable)
+        );
         let updated = append_turn(dir.path(), &record("r2", TurnOutcome::Success), None).unwrap();
         assert!(updated > 0);
         assert_eq!(load_snapshot(dir.path()).unwrap(), json!({"ok": "1"}));
@@ -369,8 +377,10 @@ mod tests {
         write_snapshot(dir.path(), &json!({"v": 1})).unwrap();
         write_snapshot(dir.path(), &json!({"v": 2})).unwrap();
         assert_eq!(
-            serde_json::from_str::<Value>(&fs::read_to_string(dir.path().join(SNAPSHOT_FILE)).unwrap())
-                .unwrap(),
+            serde_json::from_str::<Value>(
+                &fs::read_to_string(dir.path().join(SNAPSHOT_FILE)).unwrap()
+            )
+            .unwrap(),
             json!({"v": 2})
         );
         assert!(!dir.path().join(format!("{SNAPSHOT_FILE}.tmp")).exists());

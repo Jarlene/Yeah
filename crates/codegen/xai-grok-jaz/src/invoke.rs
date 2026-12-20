@@ -65,14 +65,7 @@ mod tests {
             Err(Error::DepthLimit)
         );
         assert_eq!(
-            validate_invoke(
-                "task",
-                &inputs,
-                1,
-                &limits,
-                limits.model_calls,
-                false
-            ),
+            validate_invoke("task", &inputs, 1, &limits, limits.model_calls, false),
             Err(Error::ModelBudget)
         );
         assert_eq!(

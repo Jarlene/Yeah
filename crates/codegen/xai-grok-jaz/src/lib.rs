@@ -1,14 +1,17 @@
 //! Jaz's model, code, and observation loop with an isolated CPython REPL.
 
+mod code;
 mod eval;
 mod invoke;
 mod isolation;
+mod prompt;
 pub mod python_policy;
 pub mod python_runtime;
 mod python_worker;
 mod runtime;
 mod value_bindings;
 
+pub use code::extract_python_code;
 pub use python_policy::{
     JazPolicy, PolicyError, PolicyErrorCode, PolicyVerdict, default_allowed_attributes,
     validate_source,
@@ -289,9 +292,15 @@ impl Session {
         if task.len() > runtime::MAX_CELL_BYTES {
             return Err(Error::Limit("prompt size"));
         }
-        let result = runtime::Runner::new(host, cancel, self.limits, self.start_repl_clone())
-            .prompt(&mut self.state, task, expected, 0, None)
-            .await?;
+        let result = runtime::Runner::new(
+            host,
+            cancel,
+            self.limits,
+            self.start_repl_clone(),
+            self.policy.clone(),
+        )
+        .prompt(&mut self.state, task, expected, 0, None)
+        .await?;
         self.last_result = Some(result.clone());
         Ok(result)
     }
@@ -312,7 +321,13 @@ impl Session {
         if let Some(name) = name {
             value_bindings::validate_name(name)?;
         }
-        let runner = runtime::Runner::new(host, cancel, self.limits, self.start_repl_clone());
+        let runner = runtime::Runner::new(
+            host,
+            cancel,
+            self.limits,
+            self.start_repl_clone(),
+            self.policy.clone(),
+        );
         let result = runner
             .prompt(&mut self.state, task, expected, 0, None)
             .await?;
@@ -337,9 +352,15 @@ impl Session {
         if source.len() > runtime::MAX_CELL_BYTES {
             return Err(Error::Limit("data binding size"));
         }
-        runtime::Runner::new(host, cancel, self.limits, self.start_repl_clone())
-            .eval_binding(&mut self.state, &source)
-            .await
+        runtime::Runner::new(
+            host,
+            cancel,
+            self.limits,
+            self.start_repl_clone(),
+            self.policy.clone(),
+        )
+        .eval_binding(&mut self.state, &source)
+        .await
     }
 
     /// Read a live Python variable without evaluating user code.
@@ -353,9 +374,15 @@ impl Session {
                 "{name:?} is not a valid Jaz variable name."
             )));
         }
-        runtime::Runner::new(Arc::new(NoopHost), cancel, self.limits, self.start_repl_clone())
-            .inspect_user(&mut self.state, name)
-            .await
+        runtime::Runner::new(
+            Arc::new(NoopHost),
+            cancel,
+            self.limits,
+            self.start_repl_clone(),
+            self.policy.clone(),
+        )
+        .inspect_user(&mut self.state, name)
+        .await
     }
 
     pub async fn eval(
@@ -367,9 +394,15 @@ impl Session {
         if source.len() > runtime::MAX_CELL_BYTES {
             return Err(Error::Limit("code cell size"));
         }
-        runtime::Runner::new(host, cancel, self.limits, self.start_repl_clone())
-            .eval_user(&mut self.state, source)
-            .await
+        runtime::Runner::new(
+            host,
+            cancel,
+            self.limits,
+            self.start_repl_clone(),
+            self.policy.clone(),
+        )
+        .eval_user(&mut self.state, source)
+        .await
     }
 }
 

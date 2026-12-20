@@ -134,6 +134,9 @@ Cancelling during a Python cell restarts its REPL on the next evaluation.
 
 The console follows the model and REPL design of
 [Jaz 0.2.1](https://github.com/jaz-lang/jaz/tree/c603f5cc912458338f003c29929d5fdb5def1b04).
+Model-facing prompts follow the Jaz templates
+([`src/jaz/templates`](https://github.com/jaz-lang/jaz/tree/main/src/jaz/templates)),
+adapted to the host's `finish`/`finish_json` result API and zero-tool surface.
 
 ## Documentation
 

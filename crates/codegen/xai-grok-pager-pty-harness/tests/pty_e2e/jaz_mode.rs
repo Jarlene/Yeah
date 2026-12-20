@@ -148,10 +148,7 @@ async fn jaz_console_captures_typed_results_and_keeps_scope_when_cleared() {
     wait(&mut harness, "Python variables are still available");
     submit(&mut harness, "!");
     wait(&mut harness, "Jaz Python input mode");
-    submit(
-        &mut harness,
-        r#"print("JAZ_SCOPE_", days + jaz_last)"#,
-    );
+    submit(&mut harness, r#"print("JAZ_SCOPE_", days + jaz_last)"#);
     wait(&mut harness, "JAZ_SCOPE_732");
     submit(&mut harness, "!");
     wait(&mut harness, "Jaz prompt input mode");

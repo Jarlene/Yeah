@@ -308,6 +308,40 @@ async fn observes_intermediate_code_and_shares_scope_and_history_with_local_code
 }
 
 #[tokio::test]
+async fn fenced_python_replies_and_cells_are_stripped_before_execution() {
+    let host = MockHost::new([
+        "Here is the cell:\n\n```python\nbase = 40\nprint(base)\n```\n",
+        "```py\nfinish(42)\n```",
+    ]);
+    let mut session = test_session();
+    assert_eq!(
+        session
+            .prompt("Return a number", host.clone(), CancellationToken::new())
+            .await
+            .unwrap(),
+        42,
+    );
+    assert_eq!(session.variables().get("base"), Some(&json!("int")));
+    let evaluation = session
+        .eval(
+            "```python\njaz_last = 42\n```",
+            host.clone(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(evaluation.value, Value::Null);
+    assert_eq!(session.variables().get("jaz_last"), Some(&json!("int")));
+    let calls = host.messages.lock().unwrap();
+    assert!(
+        calls[1]
+            .iter()
+            .any(|message| message.role == Role::Assistant
+                && message.content == "base = 40\nprint(base)")
+    );
+}
+
+#[tokio::test]
 async fn repairs_syntax_and_wrong_return_type_before_finishing() {
     let host = MockHost::new(["let =", "finish(\"wrong type\")", "finish(42)"]);
     let value = test_session()
@@ -388,14 +422,17 @@ async fn nested_invocation_uses_isolated_variables_and_shares_the_model_budget()
     assert_eq!(session.variables().get("answer"), Some(&json!("str")));
     {
         let calls = host.messages.lock().unwrap();
-        let child: Value = serde_json::from_str(&calls[1].last().unwrap().content).unwrap();
-        assert_eq!(child["task"], "Solve it");
-        assert_eq!(
-            child["inputs"],
-            serde_json::from_str::<Value>(CHILD_INPUTS).unwrap()
+        let child = &calls[1].last().unwrap().content;
+        assert!(
+            child.contains("<task type=\"str\">\nSolve it\n</task>"),
+            "{child}"
         );
-        assert_eq!(child["variables"]["seed"], "int");
-        assert_eq!(child["variables"]["names"], "list");
+        assert!(child.contains("<inputs type=\"dict\">"), "{child}");
+        assert!(child.contains(r#""seed": 21"#), "{child}");
+        assert!(child.contains(r#""tool": "kept in JSON""#), "{child}");
+        assert!(child.contains("<variables type=\"dict\">"), "{child}");
+        assert!(child.contains(r#""seed": "int""#), "{child}");
+        assert!(child.contains(r#""names": "list""#), "{child}");
     }
     assert!(
         host.events
@@ -451,7 +488,13 @@ async fn binding_host_data_preserves_last_result_and_model_history() {
         .await
         .unwrap();
     let calls = host.messages.lock().unwrap();
-    assert!(calls[1].last().unwrap().content.contains(r#""prev":"str""#));
+    assert!(
+        calls[1]
+            .last()
+            .unwrap()
+            .content
+            .contains(r#""prev": "str""#)
+    );
     assert!(
         !calls[1]
             .iter()
