@@ -1,4 +1,4 @@
-//! Convert validated host data and console captures to Rust literals for the sandboxed REPL.
+//! Convert validated host data and console captures to Python literals (TASK-007).
 
 use serde_json::{Map, Value};
 
@@ -8,9 +8,9 @@ use crate::{Error, ValueType};
 pub(crate) const LAST_RESULT_NAME: &str = "jaz_last";
 
 pub(crate) fn validate_name(name: &str) -> Result<(), Error> {
-    // Rust keywords (including reserved and edition-specific keywords) cannot be
-    // introduced as local bindings. Limit the accepted grammar to ASCII names so
-    // a name never alters the structure of the cell we generate.
+    // Python keywords and Jaz internals cannot be introduced as bindings. Limit
+    // the accepted grammar to ASCII identifiers so a name never alters the
+    // structure of the generated cell.
     let mut chars = name.bytes();
     let valid_identifier = chars
         .next()
@@ -18,108 +18,85 @@ pub(crate) fn validate_name(name: &str) -> Result<(), Error> {
         && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == b'_');
     let reserved = matches!(
         name,
-        "_" | "Self"
-            | "abstract"
+        "_" | "self"
+            | "cls"
+            | "False"
+            | "None"
+            | "True"
+            | "and"
             | "as"
+            | "assert"
             | "async"
             | "await"
-            | "become"
-            | "box"
             | "break"
-            | "const"
+            | "class"
             | "continue"
-            | "crate"
-            | "do"
-            | "dyn"
+            | "def"
+            | "del"
+            | "elif"
             | "else"
-            | "enum"
-            | "extern"
-            | "false"
-            | "final"
-            | "fn"
+            | "except"
+            | "finally"
             | "for"
-            | "gen"
+            | "from"
+            | "global"
             | "if"
-            | "impl"
+            | "import"
             | "in"
-            | "let"
-            | "loop"
-            | "macro"
-            | "match"
-            | "mod"
-            | "move"
-            | "mut"
-            | "override"
-            | "priv"
-            | "pub"
-            | "ref"
+            | "is"
+            | "lambda"
+            | "nonlocal"
+            | "not"
+            | "or"
+            | "pass"
+            | "raise"
             | "return"
-            | "self"
-            | "static"
-            | "struct"
-            | "super"
-            | "trait"
-            | "true"
             | "try"
-            | "type"
-            | "typeof"
-            | "union"
-            | "unsafe"
-            | "unsized"
-            | "use"
-            | "virtual"
-            | "where"
             | "while"
+            | "with"
             | "yield"
     );
-    if name.len() > 128 || !valid_identifier || reserved {
+    if name.len() > 128 || !valid_identifier || reserved || name.starts_with("__") {
         return Err(Error::Evaluation(format!(
-            "{name:?} is not a valid Jaz binding name. Use a Rust identifier such as `answer`."
+            "{name:?} is not a valid Jaz binding name. Use a Python identifier such as `answer`."
         )));
     }
     Ok(())
+}
+
+pub(crate) fn valid_inspect_name(name: &str) -> bool {
+    name == "_"
+        || (validate_name(name).is_ok()
+            && !matches!(
+                name,
+                LAST_RESULT_NAME | "inputs_json" | "finish" | "finish_json" | "invoke"
+            ))
 }
 
 pub(crate) fn validate_data_name(name: &str) -> Result<(), Error> {
     validate_name(name)?;
     if matches!(
         name,
-        LAST_RESULT_NAME
-            | "inputs_json"
-            | "JazValue"
-            | "finish"
-            | "finish_json"
-            | "invoke"
-            | "tool"
-            | "None"
-            | "Some"
-            | "Ok"
-            | "Err"
-    ) || name.starts_with("__grok_jaz_")
-        || name.starts_with("evcxr_")
+        LAST_RESULT_NAME | "inputs_json" | "finish" | "finish_json" | "invoke" | "REPLMemoryError"
+    ) || name.starts_with("__")
     {
-        return Err(Error::Evaluation(format!(
-            "{name:?} is reserved by Jaz or Rust."
-        )));
+        return Err(Error::Evaluation(format!("{name:?} is reserved by Jaz.")));
     }
     Ok(())
 }
 
+/// Assign a JSON value to `name` using a Python literal.
 pub(crate) fn data_source(value: &Value, name: &str) -> String {
-    format!(
-        "let {name}: {} = {};",
-        rust_type(value),
-        rust_literal(value)
-    )
+    format!("{name} = {}", python_literal(value))
 }
 
 pub(crate) fn child_inputs_source(inputs: &Map<String, Value>) -> Result<String, Error> {
     let json = serde_json::to_string(inputs).expect("serialize Jaz input object");
-    let mut source = format!("let inputs_json = {json:?};");
+    let mut source = format!("inputs_json = _jaz_loads({json:?})");
     if source.len() > MAX_CELL_BYTES {
         return Err(Error::Limit("nested input cell size"));
     }
-    // Keep the entire object accessible through inputs_json when a key is
+    // Keep the entire object accessible through `inputs_json` when a key is
     // reserved or when binding its typed literal separately would exceed the cell limit.
     for (name, value) in inputs {
         if validate_data_name(name).is_err() {
@@ -134,80 +111,63 @@ pub(crate) fn child_inputs_source(inputs: &Map<String, Value>) -> Result<String,
     Ok(source)
 }
 
-pub(crate) fn capture_source(value: &Value, expected: ValueType, name: Option<&str>) -> String {
-    let (expression, ty) = if matches!(expected, ValueType::Number)
-        && let Some(number) = value.as_f64()
-    {
-        (format!("{number:?}_f64"), "f64")
-    } else {
-        (rust_literal(value), rust_type(value))
-    };
-    let mut source = format!("let {LAST_RESULT_NAME}: {ty} = {expression};");
+pub(crate) fn capture_source(value: &Value, _expected: ValueType, name: Option<&str>) -> String {
+    let mut source = format!("{LAST_RESULT_NAME} = {}", python_literal(value));
     if let Some(name) = name.filter(|name| *name != LAST_RESULT_NAME) {
-        source.push_str(&format!("\nlet {name}: {ty} = {LAST_RESULT_NAME}.clone();"));
+        source.push_str(&format!("\n{name} = {LAST_RESULT_NAME}"));
     }
     source
 }
 
-// Evcxr must recover the type across cells, including for nested containers.
-fn rust_type(value: &Value) -> &'static str {
+/// Render a JSON value as a Python literal (SDD 3.1.4).
+pub(crate) fn python_literal(value: &Value) -> String {
     match value {
-        Value::Null => "()",
-        Value::Bool(_) => "bool",
-        Value::Number(number) if number.is_i64() => "i64",
-        Value::Number(number) if number.is_u64() => "u64",
-        Value::Number(_) => "f64",
-        Value::String(_) => "String",
-        Value::Array(_) => "Vec<JazValue>",
-        Value::Object(_) => "std::collections::BTreeMap<String, JazValue>",
-    }
-}
-
-fn rust_literal(value: &Value) -> String {
-    match value {
-        Value::Null => "()".into(),
-        Value::Bool(value) => value.to_string(),
+        Value::Null => "None".into(),
+        Value::Bool(value) => if *value { "True" } else { "False" }.into(),
         Value::Number(number) => {
-            if let Some(value) = number.as_i64() {
-                format!("{value}_i64")
-            } else if let Some(value) = number.as_u64() {
-                format!("{value}_u64")
+            if let Some(digits) = number.as_u64() {
+                if digits > (1 << 53) {
+                    return format!("\"{digits}\"");
+                }
+                return digits.to_string();
+            }
+            if let Some(digits) = number.as_i64() {
+                if digits < 0 {
+                    return format!("({digits})");
+                }
+                return digits.to_string();
+            }
+            let float = number.as_f64().expect("JSON number");
+            if float.is_nan() {
+                "float('nan')".into()
+            } else if float.is_infinite() {
+                if float > 0.0 {
+                    "float('inf')".into()
+                } else {
+                    "float('-inf')".into()
+                }
             } else {
-                format!("{:?}_f64", number.as_f64().expect("JSON number"))
+                format!("{float:?}")
             }
         }
-        Value::String(value) => format!("{value:?}.to_owned()"),
-        Value::Array(values) => {
-            let items = values
+        Value::String(text) => format!("{text:?}"),
+        Value::Array(items) => {
+            let parts = items
                 .iter()
-                .map(tagged_literal)
+                .map(python_literal)
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("Vec::<JazValue>::from([{items}])")
+            format!("[{parts}]")
         }
-        Value::Object(values) => {
-            let entries = values
+        Value::Object(map) => {
+            let parts = map
                 .iter()
-                .map(|(key, value)| format!("({key:?}.to_owned(), {})", tagged_literal(value)))
+                .map(|(key, value)| format!("{key:?}: {}", python_literal(value)))
                 .collect::<Vec<_>>()
                 .join(", ");
-            format!("std::collections::BTreeMap::<String, JazValue>::from([{entries}])")
+            format!("{{{parts}}}")
         }
     }
-}
-
-fn tagged_literal(value: &Value) -> String {
-    let tag = match value {
-        Value::Null => return "JazValue::Null".into(),
-        Value::Bool(_) => "Boolean",
-        Value::Number(number) if number.is_i64() => "Integer",
-        Value::Number(number) if number.is_u64() => "Unsigned",
-        Value::Number(_) => "Number",
-        Value::String(_) => "Text",
-        Value::Array(_) => "Array",
-        Value::Object(_) => "Object",
-    };
-    format!("JazValue::{tag}({})", rust_literal(value))
 }
 
 #[cfg(test)]
@@ -217,38 +177,43 @@ mod tests {
 
     #[test]
     fn capture_names_and_values_cannot_insert_code() {
-        for invalid in ["", "_", "gen", "name; run()", "r#name", "a\nlet x", "self"] {
+        for invalid in [
+            "",
+            "_",
+            "class",
+            "name; run()",
+            "a\nlet x",
+            "self",
+            "__builtins__",
+        ] {
             assert!(validate_name(invalid).is_err());
         }
         assert!(validate_name("_answer_42").is_ok());
         let value = json!("\"); malicious(); //\n");
         assert_eq!(
             capture_source(&value, ValueType::String, Some("answer")),
-            "let jaz_last: String = \"\\\"); malicious(); //\\n\".to_owned();\nlet answer: String = jaz_last.clone();"
+            "jaz_last = \"\\\"); malicious(); //\\n\"\nanswer = jaz_last"
         );
     }
 
     #[test]
-    fn structured_values_generate_typed_literals() {
+    fn structured_values_generate_python_literals() {
         assert_eq!(
-            capture_source(&json!(42), ValueType::Number, None),
-            "let jaz_last: f64 = 42.0_f64;"
+            capture_source(&json!(42), ValueType::Integer, None),
+            "jaz_last = 42"
         );
         assert_eq!(
             capture_source(&json!({"items": [1, true, null]}), ValueType::Object, None),
-            concat!(
-                "let jaz_last: std::collections::BTreeMap<String, JazValue> = ",
-                "std::collections::BTreeMap::<String, JazValue>::from(",
-                "[(\"items\".to_owned(), JazValue::Array(Vec::<JazValue>::from(",
-                "[JazValue::Integer(1_i64), JazValue::Boolean(true), JazValue::Null])))]);"
-            )
+            "jaz_last = {\"items\": [1, True, None]}"
         );
+        assert_eq!(python_literal(&json!(true)), "True");
+        assert_eq!(python_literal(&json!(null)), "None");
     }
 
     #[test]
     fn child_bindings_skip_reserved_names_and_keep_large_values_in_complete_json() {
         let value = json!({
-            "evcxr_variable_store": "preserve compiler state",
+            "__builtins__": "preserve compiler state",
             "invoke": "preserve Jaz helper",
             "large": "x".repeat(MAX_CELL_BYTES / 2),
             "seed": 21,
@@ -256,10 +221,10 @@ mod tests {
         let source = child_inputs_source(value.as_object().unwrap()).unwrap();
         let lines: Vec<_> = source.lines().collect();
         assert_eq!(lines.len(), 2);
-        assert!(lines[0].starts_with("let inputs_json = "));
+        assert!(lines[0].starts_with("inputs_json = _jaz_loads("));
         assert!(lines[0].contains("preserve compiler state"));
         assert!(lines[0].contains("preserve Jaz helper"));
         assert!(lines[0].contains(&"x".repeat(MAX_CELL_BYTES / 2)));
-        assert_eq!(lines[1], "let seed: i64 = 21_i64;");
+        assert_eq!(lines[1], "seed = 21");
     }
 }
