@@ -1,0 +1,19 @@
+[package]
+name = "jillclimb_activation_site"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_bytecode = { path = "../jillclimb_bytecode" }
+jillclimb_cursor = { path = "../jillclimb_cursor" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_programs = { path = "../jillclimb_programs" }

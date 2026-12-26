@@ -1,0 +1,23 @@
+[package]
+name = "jillclimb_vm_forward"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_array_length = { path = "../jillclimb_array_length" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_forward = { path = "../jillclimb_forward" }
+jillclimb_frames = { path = "../jillclimb_frames" }
+jillclimb_function_builtin = { path = "../jillclimb_function_builtin" }
+jillclimb_functions = { path = "../jillclimb_functions" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_value = { path = "../jillclimb_value" }

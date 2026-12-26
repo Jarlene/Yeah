@@ -1,0 +1,15 @@
+[package]
+name = "jillclimb_bigint_store"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "store.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_bigint_storage = { path = "../jillclimb_bigint_storage" }

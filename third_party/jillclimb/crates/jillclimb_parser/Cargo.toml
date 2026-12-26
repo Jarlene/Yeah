@@ -1,0 +1,28 @@
+[package]
+name = "jillclimb_parser"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_parse_class = { path = "../jillclimb_parse_class" }
+jillclimb_parse_context = { path = "../jillclimb_parse_context" }
+jillclimb_parse_core = { path = "../jillclimb_parse_core" }
+jillclimb_parse_expr = { path = "../jillclimb_parse_expr" }
+jillclimb_parse_function = { path = "../jillclimb_parse_function" }
+jillclimb_parse_literal = { path = "../jillclimb_parse_literal" }
+jillclimb_parse_member = { path = "../jillclimb_parse_member" }
+jillclimb_parse_module = { path = "../jillclimb_parse_module" }
+jillclimb_parse_regexp = { path = "../jillclimb_parse_regexp" }
+jillclimb_parse_scope = { path = "../jillclimb_parse_scope" }
+jillclimb_parse_stmt = { path = "../jillclimb_parse_stmt" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_syntax = { path = "../jillclimb_syntax" }
+jillclimb_utf16 = { path = "../jillclimb_utf16" }

@@ -1,0 +1,25 @@
+[package]
+name = "jillclimb_iterator_joint_step"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_array_like = { path = "../jillclimb_array_like" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_error_object = { path = "../jillclimb_error_object" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_iterator_close = { path = "../jillclimb_iterator_close" }
+jillclimb_iterator_record = { path = "../jillclimb_iterator_record" }
+jillclimb_iterator_result = { path = "../jillclimb_iterator_result" }
+jillclimb_iterator_state = { path = "../jillclimb_iterator_state" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_property = { path = "../jillclimb_property" }
+jillclimb_value = { path = "../jillclimb_value" }

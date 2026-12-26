@@ -1,0 +1,18 @@
+[package]
+name = "jillclimb_regexp_snapshot"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_regexp = { path = "../jillclimb_regexp" }
+jillclimb_regexp_host = { path = "../jillclimb_regexp_host" }
+jillclimb_snapshot = { path = "../jillclimb_snapshot" }

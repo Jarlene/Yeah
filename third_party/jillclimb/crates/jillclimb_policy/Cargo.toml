@@ -1,0 +1,17 @@
+[package]
+name = "jillclimb_policy"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+climb_credit = { path = "../climb_credit" }
+jillclimb_errors = { path = "../jillclimb_errors" }
+jillclimb_shared_binding = { path = "../jillclimb_shared_binding" }

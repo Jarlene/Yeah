@@ -1,0 +1,23 @@
+[package]
+name = "jillclimb_promise_objects"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_environment = { path = "../jillclimb_environment" }
+jillclimb_function_realm = { path = "../jillclimb_function_realm" }
+jillclimb_gc = { path = "../jillclimb_gc" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_jobs = { path = "../jillclimb_jobs" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_property = { path = "../jillclimb_property" }
+jillclimb_value = { path = "../jillclimb_value" }

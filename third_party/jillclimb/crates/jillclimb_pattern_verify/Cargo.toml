@@ -1,0 +1,20 @@
+[package]
+name = "jillclimb_pattern_verify"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_errors = { path = "../jillclimb_errors" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_records = { path = "../jillclimb_records" }
+jillclimb_regexp = { path = "../jillclimb_regexp" }
+jillclimb_regexp_host = { path = "../jillclimb_regexp_host" }
+jillclimb_sections = { path = "../jillclimb_sections" }

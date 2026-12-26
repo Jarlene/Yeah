@@ -1,0 +1,22 @@
+[package]
+name = "jillclimb_arguments"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_bytecode = { path = "../jillclimb_bytecode" }
+jillclimb_environment = { path = "../jillclimb_environment" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_lexical = { path = "../jillclimb_lexical" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_programs = { path = "../jillclimb_programs" }
+jillclimb_snapshot = { path = "../jillclimb_snapshot" }
+jillclimb_value = { path = "../jillclimb_value" }

@@ -1,0 +1,22 @@
+[package]
+name = "jillclimb_regexp_replace_names"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_proxy_trap = { path = "../jillclimb_proxy_trap" }
+jillclimb_regexp_substitute = { path = "../jillclimb_regexp_substitute" }
+jillclimb_substitution = { path = "../jillclimb_substitution" }
+jillclimb_to_object = { path = "../jillclimb_to_object" }
+jillclimb_value = { path = "../jillclimb_value" }

@@ -1,0 +1,23 @@
+[package]
+name = "jillclimb_suspension"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_frames = { path = "../jillclimb_frames" }
+jillclimb_gc = { path = "../jillclimb_gc" }
+jillclimb_generator_close = { path = "../jillclimb_generator_close" }
+jillclimb_heap_storage = { path = "../jillclimb_heap_storage" }
+jillclimb_index_sort = { path = "../jillclimb_index_sort" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_registers = { path = "../jillclimb_registers" }
+jillclimb_snapshot = { path = "../jillclimb_snapshot" }
+jillclimb_value = { path = "../jillclimb_value" }

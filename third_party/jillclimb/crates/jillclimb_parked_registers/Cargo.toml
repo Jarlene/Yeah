@@ -1,0 +1,24 @@
+[package]
+name = "jillclimb_parked_registers"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_bytecode = { path = "../jillclimb_bytecode" }
+jillclimb_environment = { path = "../jillclimb_environment" }
+jillclimb_gc = { path = "../jillclimb_gc" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_index_sort = { path = "../jillclimb_index_sort" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_reference_slot = { path = "../jillclimb_reference_slot" }
+jillclimb_snapshot = { path = "../jillclimb_snapshot" }
+jillclimb_suspension = { path = "../jillclimb_suspension" }
+jillclimb_value = { path = "../jillclimb_value" }

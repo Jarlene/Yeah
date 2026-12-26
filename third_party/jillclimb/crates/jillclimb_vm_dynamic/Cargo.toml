@@ -1,0 +1,32 @@
+[package]
+name = "jillclimb_vm_dynamic"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_bytecode = { path = "../jillclimb_bytecode" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_compile_permission = { path = "../jillclimb_compile_permission" }
+jillclimb_constructor_prototype = { path = "../jillclimb_constructor_prototype" }
+jillclimb_cursor = { path = "../jillclimb_cursor" }
+jillclimb_dynamic = { path = "../jillclimb_dynamic" }
+jillclimb_environment = { path = "../jillclimb_environment" }
+jillclimb_error_object = { path = "../jillclimb_error_object" }
+jillclimb_frames = { path = "../jillclimb_frames" }
+jillclimb_functions = { path = "../jillclimb_functions" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_lexer = { path = "../jillclimb_lexer" }
+jillclimb_lexical = { path = "../jillclimb_lexical" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_programs = { path = "../jillclimb_programs" }
+jillclimb_text_primitive = { path = "../jillclimb_text_primitive" }
+jillclimb_value = { path = "../jillclimb_value" }

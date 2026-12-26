@@ -1,0 +1,17 @@
+[package]
+name = "jillclimb_default_export"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_patches = { path = "../jillclimb_patches" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_records = { path = "../jillclimb_records" }

@@ -1,0 +1,21 @@
+[package]
+name = "jillclimb_number_style"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_number_locale = { path = "../jillclimb_number_locale" }
+jillclimb_number_unit = { path = "../jillclimb_number_unit" }
+jillclimb_numbering_system = { path = "../jillclimb_numbering_system" }
+jillclimb_plural_rules = { path = "../jillclimb_plural_rules" }
+jillclimb_rounding = { path = "../jillclimb_rounding" }
+jillclimb_snapshot = { path = "../jillclimb_snapshot" }
+jillclimb_snapshot_derive = { path = "../jillclimb_snapshot_derive" }

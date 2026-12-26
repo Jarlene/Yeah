@@ -1,0 +1,29 @@
+[package]
+name = "jillclimb_number_options"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_binary = { path = "../jillclimb_binary" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_coerce = { path = "../jillclimb_coerce" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intl_available = { path = "../jillclimb_intl_available" }
+jillclimb_intl_choice = { path = "../jillclimb_intl_choice" }
+jillclimb_intl_option = { path = "../jillclimb_intl_option" }
+jillclimb_locale_list = { path = "../jillclimb_locale_list" }
+jillclimb_locale_request = { path = "../jillclimb_locale_request" }
+jillclimb_number_data = { path = "../jillclimb_number_data" }
+jillclimb_number_style = { path = "../jillclimb_number_style" }
+jillclimb_number_unit = { path = "../jillclimb_number_unit" }
+jillclimb_numbering_system = { path = "../jillclimb_numbering_system" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_value = { path = "../jillclimb_value" }

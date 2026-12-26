@@ -1,0 +1,26 @@
+[package]
+name = "jillclimb_regexp_builtin"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_regexp_exec = { path = "../jillclimb_regexp_exec" }
+jillclimb_regexp_get = { path = "../jillclimb_regexp_get" }
+jillclimb_regexp_instance = { path = "../jillclimb_regexp_instance" }
+jillclimb_regexp_legacy = { path = "../jillclimb_regexp_legacy" }
+jillclimb_regexp_replace = { path = "../jillclimb_regexp_replace" }
+jillclimb_regexp_split = { path = "../jillclimb_regexp_split" }
+jillclimb_regexp_symbols = { path = "../jillclimb_regexp_symbols" }
+jillclimb_value = { path = "../jillclimb_value" }

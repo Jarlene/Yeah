@@ -1,0 +1,18 @@
+[package]
+name = "jillclimb_date_operand"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_date = { path = "../jillclimb_date" }
+jillclimb_date_style = { path = "../jillclimb_date_style" }
+jillclimb_temporal = { path = "../jillclimb_temporal" }

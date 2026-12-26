@@ -1,0 +1,21 @@
+[package]
+name = "jillclimb_lower_binding"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_lower_core = { path = "../jillclimb_lower_core" }
+jillclimb_lower_function = { path = "../jillclimb_lower_function" }
+jillclimb_lower_module = { path = "../jillclimb_lower_module" }
+jillclimb_lower_pattern = { path = "../jillclimb_lower_pattern" }
+jillclimb_lower_try = { path = "../jillclimb_lower_try" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_syntax = { path = "../jillclimb_syntax" }

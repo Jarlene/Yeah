@@ -1,0 +1,51 @@
+[package]
+name = "jillclimb"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+climb_fuel_pump = { path = "../climb_fuel_pump" }
+jillclimb_bigint_store = { path = "../jillclimb_bigint_store" }
+jillclimb_bootstrap = { path = "../jillclimb_bootstrap" }
+jillclimb_buffers = { path = "../jillclimb_buffers" }
+jillclimb_builtin = { path = "../jillclimb_builtin" }
+jillclimb_bytecode = { path = "../jillclimb_bytecode" }
+jillclimb_cache = { path = "../jillclimb_cache" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_collation = { path = "../jillclimb_collation" }
+jillclimb_collection = { path = "../jillclimb_collection" }
+jillclimb_compile_permission = { path = "../jillclimb_compile_permission" }
+jillclimb_cursor = { path = "../jillclimb_cursor" }
+jillclimb_dynamic = { path = "../jillclimb_dynamic" }
+jillclimb_environment = { path = "../jillclimb_environment" }
+jillclimb_extension = { path = "../jillclimb_extension" }
+jillclimb_frames = { path = "../jillclimb_frames" }
+jillclimb_gc = { path = "../jillclimb_gc" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_host_roots = { path = "../jillclimb_host_roots" }
+jillclimb_import_permission = { path = "../jillclimb_import_permission" }
+jillclimb_jobs = { path = "../jillclimb_jobs" }
+jillclimb_json_module = { path = "../jillclimb_json_module" }
+jillclimb_module_graph = { path = "../jillclimb_module_graph" }
+jillclimb_module_state = { path = "../jillclimb_module_state" }
+jillclimb_parsed = { path = "../jillclimb_parsed" }
+jillclimb_parser = { path = "../jillclimb_parser" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_programs = { path = "../jillclimb_programs" }
+jillclimb_realm_permission = { path = "../jillclimb_realm_permission" }
+jillclimb_shared_wait = { path = "../jillclimb_shared_wait" }
+jillclimb_snapshot = { path = "../jillclimb_snapshot" }
+jillclimb_suspension = { path = "../jillclimb_suspension" }
+jillclimb_text_module = { path = "../jillclimb_text_module" }
+jillclimb_trace_display = { path = "../jillclimb_trace_display" }
+jillclimb_value = { path = "../jillclimb_value" }
+jillclimb_vm = { path = "../jillclimb_vm" }
+jillclimb_vm_call = { path = "../jillclimb_vm_call" }

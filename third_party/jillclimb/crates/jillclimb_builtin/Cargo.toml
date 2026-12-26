@@ -1,0 +1,45 @@
+[package]
+name = "jillclimb_builtin"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_array_builtin = { path = "../jillclimb_array_builtin" }
+jillclimb_array_callback = { path = "../jillclimb_array_callback" }
+jillclimb_array_iterator = { path = "../jillclimb_array_iterator" }
+jillclimb_boolean_builtin = { path = "../jillclimb_boolean_builtin" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_clock = { path = "../jillclimb_clock" }
+jillclimb_date_builtin = { path = "../jillclimb_date_builtin" }
+jillclimb_disposable_builtin = { path = "../jillclimb_disposable_builtin" }
+jillclimb_entropy = { path = "../jillclimb_entropy" }
+jillclimb_error_builtin = { path = "../jillclimb_error_builtin" }
+jillclimb_error_stack = { path = "../jillclimb_error_stack" }
+jillclimb_forward = { path = "../jillclimb_forward" }
+jillclimb_frame_slots = { path = "../jillclimb_frame_slots" }
+jillclimb_function_builtin = { path = "../jillclimb_function_builtin" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_instanceof = { path = "../jillclimb_instanceof" }
+jillclimb_intl_dispatch = { path = "../jillclimb_intl_dispatch" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_iterator_builtin = { path = "../jillclimb_iterator_builtin" }
+jillclimb_json_builtin = { path = "../jillclimb_json_builtin" }
+jillclimb_key_scope = { path = "../jillclimb_key_scope" }
+jillclimb_math_builtin = { path = "../jillclimb_math_builtin" }
+jillclimb_number_builtin = { path = "../jillclimb_number_builtin" }
+jillclimb_object_builtin = { path = "../jillclimb_object_builtin" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_reflect_builtin = { path = "../jillclimb_reflect_builtin" }
+jillclimb_regexp_builtin = { path = "../jillclimb_regexp_builtin" }
+jillclimb_string_call = { path = "../jillclimb_string_call" }
+jillclimb_symbol_builtin = { path = "../jillclimb_symbol_builtin" }
+jillclimb_uri_builtin = { path = "../jillclimb_uri_builtin" }
+jillclimb_value = { path = "../jillclimb_value" }

@@ -1,0 +1,28 @@
+[package]
+name = "jillclimb_locale_info"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_array_like = { path = "../jillclimb_array_like" }
+jillclimb_collator_style = { path = "../jillclimb_collator_style" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intl_available = { path = "../jillclimb_intl_available" }
+jillclimb_intl_record = { path = "../jillclimb_intl_record" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_language_tag = { path = "../jillclimb_language_tag" }
+jillclimb_locale_data = { path = "../jillclimb_locale_data" }
+jillclimb_locale_options = { path = "../jillclimb_locale_options" }
+jillclimb_number_data = { path = "../jillclimb_number_data" }
+jillclimb_number_locale = { path = "../jillclimb_number_locale" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_time_zone = { path = "../jillclimb_time_zone" }
+jillclimb_value = { path = "../jillclimb_value" }

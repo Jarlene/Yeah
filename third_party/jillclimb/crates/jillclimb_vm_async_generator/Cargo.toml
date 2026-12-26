@@ -1,0 +1,29 @@
+[package]
+name = "jillclimb_vm_async_generator"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_activation_site = { path = "../jillclimb_activation_site" }
+jillclimb_bootstrap = { path = "../jillclimb_bootstrap" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_cursor = { path = "../jillclimb_cursor" }
+jillclimb_frames = { path = "../jillclimb_frames" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_iterator_result = { path = "../jillclimb_iterator_result" }
+jillclimb_jobs = { path = "../jillclimb_jobs" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_programs = { path = "../jillclimb_programs" }
+jillclimb_promise_objects = { path = "../jillclimb_promise_objects" }
+jillclimb_suspension = { path = "../jillclimb_suspension" }
+jillclimb_value = { path = "../jillclimb_value" }
+jillclimb_vm_call = { path = "../jillclimb_vm_call" }
+jillclimb_vm_flow = { path = "../jillclimb_vm_flow" }

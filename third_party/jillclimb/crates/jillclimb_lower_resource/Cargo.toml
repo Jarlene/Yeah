@@ -1,0 +1,17 @@
+[package]
+name = "jillclimb_lower_resource"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_lower_core = { path = "../jillclimb_lower_core" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_syntax = { path = "../jillclimb_syntax" }

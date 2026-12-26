@@ -1,0 +1,16 @@
+[package]
+name = "jillclimb_call"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_value = { path = "../jillclimb_value" }
