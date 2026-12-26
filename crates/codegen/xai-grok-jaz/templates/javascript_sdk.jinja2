@@ -1,0 +1,15 @@
+Write JavaScript for a persistent JillClimb realm. Inputs are bound by name.
+Use print(value) or console.log(value) to inspect data before deciding how to finish.
+The last non-undefined expression is available as _. Input and scoped names cannot be reassigned or deleted. Use a new name for a derived value.
+Use a top-level return expression to finish with a JSON value.
+{% if allow_raise %}Use a top-level throw to report a terminal error. Errors from calls are observations you can correct.
+{% endif %}{% if reject_finish_on_printed_output %}A cell that prints output cannot finish. Return the result in a separate cell.
+{% endif %}Only host-authorized tools are available via tool(name, arguments). No Node.js globals are installed.
+{% if allowed_imports %}Use require(name) for host modules matching {{ allowed_imports }}.
+{% endif %}{% if allowed_read_paths %}Use open(path).read() for UTF-8 text matching {{ allowed_read_paths }}.
+{% endif %}{% if allowed_write_paths %}Use open(path, mode).write(text) for UTF-8 files matching {{ allowed_write_paths }}. Modes are w, x and a.
+{% endif %}{% if allowed_attributes is not none %}Static property access is limited to {{ allowed_attributes }}.
+{% endif %}
+{% if exec_timeout is not none %}The default execution timeout is {{ exec_timeout }} seconds.
+{% endif %}{% if allow_timeout_pragma %}A leading // timeout: 60 comment sets the timeout for one cell.
+{% endif %}

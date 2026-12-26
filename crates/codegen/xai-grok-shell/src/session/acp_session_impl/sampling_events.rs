@@ -138,6 +138,16 @@ impl SessionActor {
             self.close_stream_apply_span(event.request_id());
         }
         if !request_owned && !closes_backend_tool && !resolves_pending_strip {
+            if let SamplingEvent::ChannelToken {
+                request_id,
+                channel: SamplingChannel::Text,
+                text,
+                ..
+            } = event
+                && let Some(chunk) = self.jaz.preview_chunk(&request_id, &text)
+            {
+                self.send_host_turn_slash_command_output(&chunk).await;
+            }
             return;
         }
 

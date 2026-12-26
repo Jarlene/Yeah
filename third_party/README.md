@@ -5,8 +5,8 @@ This directory holds **upstream source** vendored into the repository. It is
 
 ## Why vendor
 
-This directory holds in-tree third-party Rust (and similar) sources: the
-mermaid layout stack that renders **untrusted model output**, the
+This directory holds the JillClimb JavaScript engine, the mermaid layout
+stack that renders **untrusted model output**, the
 grove-on-NFS userspace server (`nfsserve`), and grove's FUSE client
 (`fuser`). Vendoring gives a full audit surface, pins exact source, and
 avoids crates.io yanks. Local patches and upgrade checklists live in each
@@ -17,6 +17,7 @@ when re-vendoring.
 
 | Crate | Version | License | Upstream | Full license text |
 |-------|---------|---------|----------|-------------------|
+| [`jillclimb`](./jillclimb/) | `0ebfe1c` | Apache-2.0 | [openai/jillclimb](https://github.com/openai/jillclimb) | [`LICENSE`](./jillclimb/LICENSE) |
 | [`mermaid-to-svg`](./mermaid-to-svg/) | (path) | MIT | [warpdotdev/mermaid-to-svg](https://github.com/warpdotdev/mermaid-to-svg) | [`LICENSE`](./mermaid-to-svg/LICENSE) |
 | [`dagre_rust`](./dagre_rust/) | 0.0.5 | Apache-2.0 | [r3alst/dagre-rust](https://github.com/r3alst/dagre-rust) / Warp re-vendor | [`LICENCE`](./dagre_rust/LICENCE) |
 | [`graphlib_rust`](./graphlib_rust/) | 0.0.2 | Apache-2.0 | [r3alst/graphlib-rust](https://github.com/r3alst/graphlib-rust) | [`LICENCE`](./graphlib_rust/LICENCE) |

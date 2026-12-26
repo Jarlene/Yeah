@@ -5,7 +5,7 @@ async-openai = { git = "https://github.com/our-forks/async-openai.git", rev = "9
 
 [workspace]
 resolver = "2"
-exclude = ["crates/codegen/xai-grok-gui/third_party/agent-desktop"]
+exclude = ["crates/codegen/xai-grok-gui/third_party/agent-desktop", "third_party/jillclimb"]
 members = [
     "crates/codegen/xai-grok-gui/xtask",
     "crates/build/xai-proto-build",
@@ -29,6 +29,7 @@ members = [
     "crates/codegen/xai-grok-auth",
     "crates/codegen/xai-grok-bundle",
     "crates/codegen/xai-grok-cloud-config",
+    "crates/codegen/xai-grok-code",
     "crates/codegen/xai-grok-config",
     "crates/codegen/xai-grok-config-types",
     "crates/codegen/xai-grok-dashboard-store",
@@ -98,6 +99,7 @@ members = [
     "crates/codegen/xai-grok-workspace-daemon",
     "crates/codegen/xai-grok-workspace-types",
     "crates/codegen/xai-hooks-plugins-types",
+    "crates/codegen/xai-js-repl",
     "crates/codegen/xai-hunk-tracker",
     "crates/codegen/xai-mixpanel",
     "crates/codegen/xai-prompt-queue",

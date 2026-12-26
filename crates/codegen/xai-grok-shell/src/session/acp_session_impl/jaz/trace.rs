@@ -19,8 +19,12 @@ pub(super) struct TraceTurn {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Step {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cell_id: Option<usize>,
     depth: usize,
     source: String,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    tools: std::collections::BTreeMap<usize, String>,
     outcome: Option<Outcome>,
 }
 
@@ -46,13 +50,35 @@ impl Trace {
             return;
         };
         match event {
-            Event::CodeStarted { depth, source } => turn.steps.push(Step {
+            Event::CodeStarted {
+                cell_id,
+                depth,
+                source,
+            } => turn.steps.push(Step {
+                cell_id: Some(*cell_id),
                 depth: *depth,
                 source: source.clone(),
+                tools: Default::default(),
                 outcome: None,
             }),
+            Event::ToolCall {
+                cell_id,
+                call_id,
+                name,
+                succeeded,
+                ..
+            } => {
+                if let Some(step) = turn.steps.iter_mut().find(|s| s.cell_id == Some(*cell_id)) {
+                    let status = match succeeded {
+                        None => "outcome unknown",
+                        Some(true) => "completed",
+                        Some(false) => "failed or denied",
+                    };
+                    step.tools.insert(*call_id, format!("{name} ({status})"));
+                }
+            }
             Event::CodeFinished {
-                depth,
+                cell_id,
                 evaluation,
                 error,
                 ..
@@ -61,7 +87,7 @@ impl Trace {
                     .steps
                     .iter_mut()
                     .rev()
-                    .find(|step| step.depth == *depth && step.outcome.is_none())
+                    .find(|step| step.cell_id == Some(*cell_id) && step.outcome.is_none())
                 else {
                     return;
                 };
@@ -92,7 +118,7 @@ impl Trace {
 
     pub(super) fn last_steps(&self) -> String {
         self.last().map_or_else(
-            || "Run a Jaz task or Rust cell to see its steps.".to_owned(),
+            || "Run a Jaz task or JavaScript cell to see its steps.".to_owned(),
             TraceTurn::steps_markdown,
         )
     }
@@ -113,7 +139,9 @@ impl TraceTurn {
                 .iter()
                 .skip(self.steps.len().saturating_sub(step_limit))
                 .map(|step| Step {
+                    cell_id: step.cell_id,
                     depth: step.depth,
+                    tools: step.tools.clone(),
                     source: preview(&step.source),
                     outcome: step.outcome.as_ref().map(|outcome| match outcome {
                         Outcome::Failed { error } => Outcome::Failed {
@@ -143,19 +171,22 @@ impl TraceTurn {
 
     pub(super) fn steps_markdown(&self) -> String {
         if self.steps.is_empty() {
-            return "The last Jaz turn ran no Rust cells.".to_owned();
+            return "The last Jaz turn ran no JavaScript cells.".to_owned();
         }
         let mut markdown = "**Jaz steps**".to_owned();
         for (index, step) in self.steps.iter().enumerate() {
             use std::fmt::Write as _;
 
-            let number = index + 1;
+            let number = step.cell_id.unwrap_or(index).saturating_add(1);
             let _ = write!(markdown, "\n\n**In [{number}]**");
             if step.depth > 0 {
                 let _ = write!(markdown, " · child depth {}", step.depth);
             }
             markdown.push_str("\n\n");
             markdown.push_str(&code_preview(&step.source));
+            for (id, description) in &step.tools {
+                let _ = write!(markdown, "\n\nTool #{id} · {description}");
+            }
             let _ = write!(markdown, "\n\n**Out [{number}]**\n\n");
             match &step.outcome {
                 Some(Outcome::Completed { value, output }) => {
@@ -197,6 +228,7 @@ mod tests {
 
     fn start(trace: &mut Trace, depth: usize, source: &str) {
         trace.observe(&Event::CodeStarted {
+            cell_id: trace.last().unwrap().steps.len(),
             depth,
             source: source.to_owned(),
         });
@@ -209,12 +241,14 @@ mod tests {
         start(&mut trace, 0, "parent()");
         start(&mut trace, 1, "child()");
         trace.observe(&Event::CodeFinished {
+            cell_id: 1,
             depth: 1,
             evaluation: None,
             error: Some("[broken](https://example.com)".to_owned()),
             finished: false,
         });
         trace.observe(&Event::CodeFinished {
+            cell_id: 0,
             depth: 0,
             evaluation: Some(Evaluation {
                 value: json!(42),
@@ -237,13 +271,36 @@ mod tests {
     }
 
     #[test]
+    fn siblings_at_the_same_depth_can_finish_in_any_order() {
+        let mut trace = Trace::default();
+        trace.begin("parallel", false);
+        start(&mut trace, 1, "first()");
+        start(&mut trace, 1, "second()");
+        for cell_id in 0..2 {
+            trace.observe(&Event::CodeFinished {
+                cell_id,
+                depth: 1,
+                evaluation: Some(Evaluation {
+                    value: json!(cell_id + 10),
+                    output: Vec::new(),
+                }),
+                error: None,
+                finished: true,
+            });
+        }
+        let steps = trace.last_steps();
+        assert!(steps.contains("first()\n\n**Out [1]**\n\n    10"));
+        assert!(steps.contains("second()\n\n**Out [2]**\n\n    11"));
+    }
+
+    #[test]
     fn keeps_an_interrupted_cell_readable_until_reset_or_next_turn() {
         let mut trace = Trace::default();
         assert!(trace.last().is_none());
         trace.begin("return after a long task", false);
         start(&mut trace, 0, "pending()");
         assert!(trace.last_steps().contains("Cell did not complete."));
-        trace.begin("manual Rust", true);
+        trace.begin("manual JavaScript", true);
         assert!(!trace.last_steps().contains("pending()"));
         trace.reset();
         assert!(trace.last().is_none());

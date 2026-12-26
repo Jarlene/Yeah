@@ -819,7 +819,7 @@ pub enum ConnectionError {
     #[error("Reconnection cancelled")]
     Cancelled,
     #[error(
-        "leader at {} does not support the current Jaz console. Choose a compatible --leader-socket, \
+        "leader at {} does not support the JillClimb Jaz console. Choose a compatible --leader-socket, \
          remove the socket override, or use --no-leader",
         .0.display()
     )]
@@ -1716,7 +1716,7 @@ async fn connect_to_leader(
         .registration()
         .leader_capabilities
         .as_ref()
-        .is_some_and(|caps| caps.jaz_console_v2)
+        .is_some_and(|caps| caps.jaz_jillclimb)
     {
         client.cancel();
         return Err(ConnectionError::MissingJazCapability(
@@ -2089,11 +2089,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn same_version_leader_without_jaz_console_is_refused_and_left_running() {
+    async fn same_version_leader_without_jillclimb_is_refused_and_left_running() {
         let temp = TempDir::new().unwrap();
         let socket = temp.path().join("pre-jaz.sock");
         let mut caps = fake_caps(true, true);
-        caps.jaz_console_v2 = false;
+        caps.jaz_jillclimb = false;
         let fake = spawn_fake_leader(
             socket.clone(),
             FakeLeaderBehavior::Normal {

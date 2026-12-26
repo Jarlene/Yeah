@@ -90,49 +90,99 @@ previously launched executable in place on macOS.
 
 ## Jaz coding console
 
-Enter `/jaz` in a Grok Build session to open Jaz. Prompts ask the current Grok model
-to write and run Rust in an isolated Evcxr REPL. The model sees each cell's output
-before writing the next cell, and you can use the same variables from `/jaz code`.
-The TUI shows the Rust code as the model writes it, followed by each cell's
-output or compiler diagnostics and the final task result.
-Jaz uses the active model's output limit. If generation reaches the limit, Jaz
-asks for a shorter, complete cell within the current turn's budget. Only
-completed cells are sent to the REPL.
-
-Grok Build embeds the standard-library sources for Rust 1.94.0. Install the
-compiler and Cargo with `rustup toolchain install 1.94.0 --profile minimal`.
-Jaz uses the embedded sources when that compiler has no `rust-src` component.
-To use another compiler, install its own `rust-src` component and optionally
-set `GROK_JAZ_RUST_SYSROOT` to the absolute path of that toolchain.
-Jaz runs under Seatbelt on macOS and requires Bubblewrap (`bwrap`) on Linux.
+Use `/jaz` to work with the model in a persistent JavaScript session. For an
+independent task, use `/jaz invoke` with plain text or named JSON inputs.
+Both run through Yeah's agent loop with the active model and tool approvals.
+In Jaz mode, enter `/skill-name arguments` to run an available skill.
+Use `invoke()` for isolated JavaScript calculations. If the session enables
+Task, `/jaz code subagent({prompt: "Summarize the project layout"}).text`
+waits for a native subagent's report.
+The [Rust SDK](crates/codegen/xai-grok-jaz/README.md) also runs offline with
+a scripted model.
 
 ```text
 /jaz
 /jaz code let items = [2, 4, 6];
 total: int <- Calculate the sum of items.
 ?total
+/jaz invoke {"task":"sum the amounts","amounts":[3,4,5]}
+?_
 /jaz steps
 /jaz vars
 /jaz exit
 ```
 
-Use `/jaz <task>` to run a task from regular chat. In Jaz mode, enter `!` to
-switch between prompts and raw Rust. The latest prompt result is available as
-`jaz_last` in Rust and `?_` in the console. `/jaz clear` starts a fresh
-conversation and preserves the Rust namespace. `/jaz reset` clears both.
+The first task captures the integer 12 as `total` and `jaz_last`. The
+independent call gets a fresh JavaScript realm. It returns its own result
+without changing those bindings, so `?_` still shows 12.
 
-`/jaz load` lists saved Jaz sessions for the workspace. `/jaz load <session-id>`
-shows the latest saved turn and binds a data snapshot as `prev`, `prev2`, and
-so on. Add a turn number to select another turn. Grok saves these traces in its
-session directory. Use `/jaz save off` to disable new Jaz trace records for the
-current session. The Rust namespace lives in the running process.
+| Command | What it does |
+| --- | --- |
+| `/jaz <task>` | Send a prompt from regular chat using the persistent realm. |
+| `/jaz js` and `/jaz prompt` | Choose JavaScript or prompt input. Enter `!` alone to toggle. |
+| `/jaz code <script>` | Run a cell directly. A script can ask the model for help by calling a child. |
+| `/jaz vars`, `?name`, `/jaz steps` | Inspect bindings, a variable or recent execution steps. |
+| `/jaz clear` | Clear the Jaz conversation and cell history, keeping live variables. |
+| `/jaz reset` | Discard the realm, variables, captures and history. |
+| `/jaz exit` | Leave Jaz mode. |
 
-File and terminal requests use the
-session's tool permissions. Press `Ctrl+C` to cancel the current turn. Cancelling
-during a Rust cell restarts its REPL on the next evaluation.
+`/jaz load` lists saved sessions for the workspace. Use
+`/jaz load <session-id> [turn]` to inspect a saved turn and bind a data
+snapshot as `prev`, `prev2`, and so on. Loading does not execute saved code.
+Use `/jaz save off` to stop saving new Jaz traces for this session.
 
-The console follows the model and REPL design of
-[Jaz 0.2.1](https://github.com/jaz-lang/jaz/tree/c603f5cc912458338f003c29929d5fdb5def1b04).
+### JavaScript helpers
+
+The model and manual cells share the console's variables. Declare a
+top-level `let` or `const` once. Assign to an existing mutable binding on
+later turns. The console uses a final `finish(value)` call. Independent
+SDK tasks use a final top-level `return value` statement.
+
+```js
+let answer = invoke("Double seed", {seed: 21});
+let check = invoke("Calculate 6 * 7", {}, []);
+let results = invoke_parallel([
+    {task: "Compute 2 + 2", inputs: {}},
+    {task: "Compute 3 + 3", inputs: {}}
+]);
+```
+
+Each child has its own realm. It can use the parent's granted tools or a
+subset supplied as the third argument to `invoke`. An empty list grants
+none. Call a listed tool with `tool(name, args)` and a JSON object. A batch
+runs up to four siblings concurrently and returns results in input order.
+Return JSON up to 32 KiB. Use decimal strings for large integers.
+
+### Recursive context queries (RLM)
+
+```text
+/jaz code let report = rlm("Which endpoint failed?", "GET /health 200\nGET /cart 503");
+/jaz code console.log(JSON.stringify(report.evidence))
+```
+
+The query runs in a separate realm with read-only access to the supplied
+text. The [context reader](crates/codegen/xai-grok-jaz/src/rlm.rs) splits it
+into UTF-8 chunks of up to 2 KiB. The model can search for matching IDs,
+read a chunk or delegate a subrange with `tool("recurse", {task, start, end})`.
+Chunk IDs are absolute and the end index is exclusive. For a result such
+as `finish({answer: "GET /cart", citations: [0]})`, the host checks that the
+realm read chunk 0 or a child cited it. The host attaches the original text
+as `evidence`. Check the answer against that evidence.
+
+### Execution and recovery
+
+Jaz and the [agent kernel](crates/codegen/xai-grok-code/README.md) share the
+[JavaScript REPL](crates/codegen/xai-js-repl/src/lib.rs). Cargo builds
+[JillClimb](third_party/jillclimb/README.md) from vendored Rust sources.
+Each realm runs on a thread in the application process. No Python or Node.js
+runtime is required. Guest scripts have no direct filesystem or network API.
+The host checks every tool request.
+
+Press `Ctrl+C` to cancel the current turn. Interrupting a running cell
+invalidates its realm. Ordinary JavaScript errors roll back that cell's
+changes to JavaScript state. Completed tool operations, such as file edits,
+survive rollback. Check their status before repeating a write. Truncated
+model responses never execute.
 
 ## Documentation
 
@@ -151,7 +201,9 @@ MCP servers, skills, plugins, hooks, headless mode, sandboxing, and more.
 | `crates/codegen/xai-grok-pager-bin` | Composition-root package; builds the `xai-grok-pager` binary |
 | `crates/codegen/xai-grok-pager` | The TUI: scrollback, prompt, modals, rendering |
 | `crates/codegen/xai-grok-shell` | Agent runtime + leader/stdio/headless entry points |
-| `crates/codegen/xai-grok-jaz` | Jaz model loop, Evcxr worker, and budgets |
+| `crates/codegen/xai-js-repl` | Shared JillClimb JavaScript REPL |
+| `crates/codegen/xai-grok-code` | Prime Agent protocol v3 kernel for JavaScript |
+| `crates/codegen/xai-grok-jaz` | Jaz and recursive context queries |
 | `crates/codegen/xai-grok-tools` | Tool implementations (terminal, file edit, search, ...) |
 | `crates/codegen/xai-grok-workspace` | Host filesystem, VCS, execution, checkpoints |
 | `crates/codegen/...` | The rest of the CLI crate closure (config, MCP, markdown, sandbox, ...) |

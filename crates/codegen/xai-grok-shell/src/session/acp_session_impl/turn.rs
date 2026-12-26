@@ -689,13 +689,12 @@ impl SessionActor {
                 }
             }
         };
+        let jaz_active = policy.slash == SlashAuthority::HumanCatalog && self.jaz_mode_active();
+        let mut jaz_turn = None;
         let prompt_blocks = match resolved {
-            Ok(blocks)
-                if policy.slash == SlashAuthority::HumanCatalog && self.jaz_mode_active() =>
-            {
-                self.persist_host_turn_user_echo(&original_prompt_text, prompt_id);
-                self.mark_front_message_committed().await;
-                return self.execute_jaz_prompt(&blocks).await;
+            Ok(blocks) if jaz_active => {
+                jaz_turn = Some(super::jaz::JazTurn::Input);
+                blocks
             }
             Ok(blocks) => blocks,
             Err(SlashCommandOutcome::Builtin(action)) => {
@@ -712,6 +711,14 @@ impl SessionActor {
                 }
                 otel_command_name = Some(action.command_name().to_string());
                 match action {
+                    BuiltinAction::Jaz { input }
+                        if policy.slash == SlashAuthority::HumanCatalog
+                            && super::jaz::is_execution(&input) =>
+                    {
+                        xai_grok_telemetry::session_ctx::log_event(slash_used);
+                        jaz_turn = Some(super::jaz::JazTurn::Command(input));
+                        vec![text_block(original_prompt_text.clone())]
+                    }
                     BuiltinAction::GoalSet {
                         objective,
                         token_budget,
@@ -831,6 +838,9 @@ impl SessionActor {
                     &self.session_id_string(),
                 )
                 .await;
+                if jaz_active {
+                    jaz_turn = Some(super::jaz::JazTurn::Skill);
+                }
                 original_blocks
             }
         };
@@ -946,11 +956,10 @@ impl SessionActor {
         } else {
             None
         };
-        if prompt_block.is_some() {
-            if let Some(ack) = persist_ack.take() {
-                let _ = ack.send(());
-            }
-        } else {
+        let is_jaz = jaz_turn.is_some();
+        // A Jaz tool can edit files or spawn a native child. Give it a real
+        // prompt index and rewind point even though its transcript is private.
+        if prompt_block.is_none() {
             self.chat_state_handle.increment_prompt_index();
             *self.tool_context.prompt_index.lock().await = current_prompt_index;
             self.tool_context
@@ -959,6 +968,16 @@ impl SessionActor {
             self.file_state_tracker
                 .begin_prompt(current_prompt_index)
                 .await;
+            if is_jaz {
+                self.persist_host_turn_user_echo(&original_prompt_text, prompt_id);
+                self.mark_front_message_committed().await;
+            }
+        }
+        if prompt_block.is_some() || is_jaz {
+            if let Some(ack) = persist_ack.take() {
+                let _ = ack.send(());
+            }
+        } else {
             let trimmed = text.trim().to_string();
             if !trimmed.is_empty() {
                 self.chat_state_handle.cache_prompt_text(trimmed);
@@ -1311,6 +1330,14 @@ impl SessionActor {
                     ..Default::default()
                 }),
             })
+        } else if let Some(turn) = jaz_turn {
+            self.execute_jaz_turn(turn, &prompt_blocks, pending_skill_information)
+                .await
+                .map(|_| TurnOutcome::Completed {
+                    tools_called: Vec::new(),
+                    structured_output: None,
+                    stop: CompletedStop::EndTurn,
+                })
         } else {
             let mut round_trace = trace_gcs_config;
             let mut round_artifact = artifact_tracker;
@@ -1473,7 +1500,7 @@ impl SessionActor {
                 model_id: turn_model_id.clone(),
             })
             .await;
-        if xai_grok_telemetry::external::is_active() {
+        if !is_jaz && xai_grok_telemetry::external::is_active() {
             let committed = self
                 .chat_state_handle
                 .get_assistant_text_in_turn()
@@ -1723,6 +1750,7 @@ impl SessionActor {
                     ),
                 };
                 let turn_snapshot = match completion_kind {
+                    _ if is_jaz => None,
                     PromptCompletionKind::Completed | PromptCompletionKind::StationarityEnded => {
                         self.take_completed_turn_snapshot(&turn_sampling).await
                     }
@@ -2710,7 +2738,6 @@ impl SessionActor {
         let mut metrics_drop_guard = TurnMetrics::new();
         let mut turn_tools_called: Vec<String> = Vec::new();
         let mut tool_turn_count: usize = 1;
-        let mut loop_index: u32 = 0;
         let mut identical_tool_calls = IdenticalToolCallRun::default();
         let mut todo_gate_fires: u32 = 0;
         let mut length_salvage_streak = LengthSalvageStreak::default();
@@ -2751,9 +2778,7 @@ impl SessionActor {
                  arguments; do not return the answer as text.",
             );
         }
-        loop {
-            self.emit_event(crate::session::events::Event::LoopStarted { loop_index });
-            loop_index += 1;
+        let step = async |loop_index: u32| {
             if identical_tool_calls.run_len >= identical_tool_calls.hard_stop_threshold() {
                 let run_len = identical_tool_calls.run_len;
                 let tool_name = identical_tool_calls.tool_name.clone();
@@ -2791,7 +2816,7 @@ impl SessionActor {
                     turn_sampling,
                 )
                 .await;
-                return Ok(TurnOutcome::StationarityEnded);
+                return Ok(Some(TurnOutcome::StationarityEnded));
             }
             if identical_tool_calls.take_nudge() {
                 let run_len = identical_tool_calls.run_len;
@@ -3099,7 +3124,7 @@ impl SessionActor {
                             tracing::info!(
                                 "Drained interjection(s) after an empty continuation; continuing"
                             );
-                            continue;
+                            return Ok(None);
                         }
                         self.chat_state_handle.pop_stranded_continue_reminder();
                         let structured_output = match structured_output_validator.as_ref() {
@@ -3116,11 +3141,11 @@ impl SessionActor {
                             turn_sampling,
                         )
                         .await;
-                        return Ok(TurnOutcome::Completed {
-                            tools_called: turn_tools_called,
+                        return Ok(Some(TurnOutcome::Completed {
+                            tools_called: std::mem::take(&mut turn_tools_called),
                             structured_output,
                             stop: CompletedStop::MaxTokens,
-                        });
+                        }));
                     }
                     salvage.response_arrived();
                     salvage.step_boundary();
@@ -3171,13 +3196,13 @@ impl SessionActor {
                     .await;
                     sleep(delay).await;
                     turn_phases.record_sampling_retries(1);
-                    continue;
+                    return Ok(None);
                 }
                 Ok(SamplerTurnOutcome::CompactAndResubmit) => {
                     auth_retry_schedule.reset_on_success();
                     transient_retry_attempts = 0;
                     turn_phases.record_sampling_retries(1);
-                    continue;
+                    return Ok(None);
                 }
                 Ok(SamplerTurnOutcome::RefreshAuthAndResubmit { credential, store }) => {
                     if auth_retry_schedule.reset_if_incident_spans_suspend() {
@@ -3219,7 +3244,7 @@ impl SessionActor {
                             pace_uncharged_resubmit(store, self.auth_manager.as_deref(), delay)
                                 .await;
                             turn_phases.record_sampling_retries(1);
-                            continue;
+                            return Ok(None);
                         }
                         AuthRetryDecision::Backoff { attempt, delay } => {
                             let delay_ms = delay.as_millis() as u64;
@@ -3250,7 +3275,7 @@ impl SessionActor {
                             .await;
                             sleep(delay).await;
                             turn_phases.record_sampling_retries(1);
-                            continue;
+                            return Ok(None);
                         }
                         decision @ (AuthRetryDecision::Exhausted
                         | AuthRetryDecision::RunawayGuard { .. }) => {
@@ -3471,7 +3496,7 @@ impl SessionActor {
                 self.push_system_reminder(&reminder);
                 self.turn_phases.discard_uncommitted_first_token();
                 self.turn_phases.discard_uncommitted_first_meaningful();
-                continue;
+                return Ok(None);
             }
             metrics_drop_guard.record_model_response(tool_calls.len());
             if !tool_calls.is_empty() {
@@ -3607,7 +3632,7 @@ impl SessionActor {
                                 "continue_budget": salvage.budget(),
                             })),
                         );
-                        continue;
+                        return Ok(None);
                     }
                     super::length_salvage::SalvageStep::Exhaust => {
                         tracing::error!(
@@ -3664,7 +3689,7 @@ impl SessionActor {
                                 .unwrap_or(reminder);
                             self.push_system_reminder(&rendered);
                             salvage.step_boundary();
-                            continue;
+                            return Ok(None);
                         }
                         let cap = gate_cfg.max_fires_per_prompt;
                         tracing::warn!(
@@ -3687,7 +3712,7 @@ impl SessionActor {
                 if self.drain_interjections_at_safe_point().await {
                     salvage.round_boundary();
                     tracing::info!("Drained interjection(s) before turn completion; continuing");
-                    continue;
+                    return Ok(None);
                 }
                 self.finalize_turn_bookkeeping(
                     req_id,
@@ -3700,7 +3725,7 @@ impl SessionActor {
                     tracing::info!(
                         "Drained late interjection(s) or parent Steer(s) during turn-end bookkeeping; continuing"
                     );
-                    continue;
+                    return Ok(None);
                 }
                 let structured_output = match (
                     structured_output_validator.as_ref(),
@@ -3720,8 +3745,8 @@ impl SessionActor {
                     }
                     _ => None,
                 };
-                return Ok(TurnOutcome::Completed {
-                    tools_called: turn_tools_called,
+                return Ok(Some(TurnOutcome::Completed {
+                    tools_called: std::mem::take(&mut turn_tools_called),
                     structured_output,
                     stop: if turn_refused {
                         CompletedStop::Refusal(refusal_explanation.clone().unwrap_or_default())
@@ -3730,7 +3755,7 @@ impl SessionActor {
                     } else {
                         CompletedStop::EndTurn
                     },
-                });
+                }));
             }
             salvage.step_boundary();
             if structured_output_tool && let Some(validator) = structured_output_validator.as_ref()
@@ -3751,17 +3776,17 @@ impl SessionActor {
                             turn_sampling,
                         )
                         .await;
-                        return Ok(TurnOutcome::Completed {
-                            tools_called: turn_tools_called,
+                        return Ok(Some(TurnOutcome::Completed {
+                            tools_called: std::mem::take(&mut turn_tools_called),
                             structured_output: Some(validated),
                             stop: if salvage.is_truncated() {
                                 CompletedStop::MaxTokens
                             } else {
                                 CompletedStop::EndTurn
                             },
-                        });
+                        }));
                     }
-                    StructuredOutputStep::Retry => continue,
+                    StructuredOutputStep::Retry => return Ok(None),
                     StructuredOutputStep::Proceed => {}
                 }
             }
@@ -3829,7 +3854,7 @@ impl SessionActor {
             };
             match execute_tool_calls_result {
                 Ok(ToolLoop::PermissionReject { tool_name, reason }) => {
-                    return Ok(TurnOutcome::Cancelled {
+                    return Ok(Some(TurnOutcome::Cancelled {
                         category: Some(
                             crate::session::events::CancellationCategory::PermissionRejected,
                         ),
@@ -3838,21 +3863,21 @@ impl SessionActor {
                             reason: Some(reason),
                             ..Default::default()
                         }),
-                    });
+                    }));
                 }
                 Ok(ToolLoop::HookDenied { .. }) => {}
                 Ok(ToolLoop::Cancelled) => {
-                    return Ok(TurnOutcome::Cancelled {
+                    return Ok(Some(TurnOutcome::Cancelled {
                         category: Some(
                             crate::session::events::CancellationCategory::PermissionCancelled,
                         ),
                         context: None,
-                    });
+                    }));
                 }
                 Ok(ToolLoop::FollowupMessage(followup_message)) => {
                     self.add_followup_message_as_user_turn(&followup_message)
                         .await;
-                    continue;
+                    return Ok(None);
                 }
                 _ => {}
             }
@@ -3866,7 +3891,7 @@ impl SessionActor {
                     limit,
                     "max-turns limit reached, stopping"
                 );
-                return Ok(TurnOutcome::MaxTurnsReached { limit });
+                return Ok(Some(TurnOutcome::MaxTurnsReached { limit }));
             }
             tool_turn_count = next_turn;
             if self.tool_context.task_output_token_budget.is_none()
@@ -3878,7 +3903,25 @@ impl SessionActor {
                         return Err(self.surface_compact_auth_failure(e).await);
                     }
                 }
-                continue;
+                return Ok(None);
+            }
+            Ok(None)
+        };
+        self.run_agent_loop(step).await
+    }
+
+    /// One iteration produces a final result or feeds observations into the
+    /// next request. Only the mode owns its transcript and stop conditions.
+    pub(super) async fn run_agent_loop<T, E>(
+        &self,
+        mut step: impl AsyncFnMut(u32) -> Result<Option<T>, E>,
+    ) -> Result<T, E> {
+        let mut loop_index = 0;
+        loop {
+            self.emit_event(crate::session::events::Event::LoopStarted { loop_index });
+            loop_index += 1;
+            if let Some(result) = step(loop_index).await? {
+                return Ok(result);
             }
         }
     }

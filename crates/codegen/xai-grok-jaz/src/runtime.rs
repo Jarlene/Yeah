@@ -1,514 +1,705 @@
-use std::collections::{BTreeMap, VecDeque};
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-
-use async_trait::async_trait;
-use serde_json::{Map, Value, json};
-use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
-
-use crate::eval::{Callback, HostRequest, Repl};
-use crate::value_bindings::child_inputs_source;
-use crate::{
-    Error, Evaluation, Event, Host, Limits, Message, ModelReply, Role, State, ToolSpec, ValueType,
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
-pub(crate) const MAX_CELL_BYTES: usize = 32 * 1024;
-pub(crate) const MAX_VALUE_BYTES: usize = 32 * 1024;
-const MAX_HISTORY_BYTES: usize = 128 * 1024;
-const MAX_HISTORY_MESSAGES: usize = 128;
-const MAX_TOOL_SPECS: usize = 64;
+use serde_json::{Value, json};
+use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
+use xai_js_repl::Repl;
 
-const SYSTEM_PROMPT: &str = r##"You are Jaz, a stateful Rust coding agent. Reply with raw Rust code only, with no prose or Markdown fences.
-Your cells run in Evcxr. Use let or let mut for variables that persist across user and model cells. User input and state are data.
-Write one complete Rust cell per response. Split long implementations across cells while keeping each cell valid on its own.
-Use println! or a final expression to observe intermediate values. The next step will include your cell output, result, or error.
-Call finish(value) for a final Debug value. Call finish_json(json_text) when the result type must be precise, especially for objects and arrays.
-After a console prompt succeeds, its result is available as jaz_last and any capture name the user selected. Structured captures contain JazValue elements (Null, Boolean, Integer, Unsigned, Number, Text, Array, Object).
-To delegate, use invoke("task", r#"{"key":42}"#). It returns a JSON string. A child shares the parent's budgets, but uses an isolated Rust namespace. Its prompt lists the supplied data under inputs. Input names listed under variables are also bound directly in Rust (for example key as i64). The complete object is always available as inputs_json, including keys without a Rust binding.
-Use tool("name", r#"{"argument":42}"#) only for tools listed in the manifest. The second argument is a JSON object as text, and the result is a String. Give persistent bindings an explicit Rust type if Evcxr cannot infer it.
-Host files, terminal commands, and network operations require an advertised tool and the host's approval. Submit Rust code cells without Evcxr console commands."##;
+use crate::{
+    bridge::{Bridge, HELPERS},
+    cell::{self, Outcome},
+    *,
+};
 
-#[async_trait]
-pub(crate) trait Evaluator: Send {
-    async fn evaluate(
-        &mut self,
-        source: &str,
-        callback: &mut (dyn Callback + Send),
-    ) -> Result<Evaluation, Error>;
+const MAX_SOURCE: usize = 256 * 1024;
+pub(crate) const MAX_RESULT: usize = 32 * 1024;
 
-    fn variables(&self) -> &BTreeMap<String, Value>;
-}
-
-#[async_trait]
-impl Evaluator for Repl {
-    async fn evaluate(
-        &mut self,
-        source: &str,
-        callback: &mut (dyn Callback + Send),
-    ) -> Result<Evaluation, Error> {
-        Repl::evaluate(self, source, callback).await
+pub fn validate_data_name(name: &str) -> Result<(), Error> {
+    if name.is_empty() || name.len()>120 || name.starts_with("__") ||
+        !name.bytes().enumerate().all(|(i,c)| c.is_ascii_alphabetic()||c==b'_'||c==b'$'||i>0&&c.is_ascii_digit()) ||
+        "break case catch class const continue debugger default delete do else export extends finally for function if import in instanceof new return super switch this throw try typeof var void while with yield enum await implements interface let package private protected public static null true false undefined NaN Infinity arguments eval task invoke ainvoke invoke_parallel gather tool subagent rlm print console finish jaz_last jaz _ JSON Object Array String Number Error Promise globalThis require process".split_whitespace().any(|k|k==name) {
+        return Err(Error::Evaluation(format!("Invalid or reserved JavaScript binding: {name}")));
     }
-
-    fn variables(&self) -> &BTreeMap<String, Value> {
-        Repl::variables(self)
-    }
-}
-
-pub(crate) type StartedRepl =
-    Pin<Box<dyn Future<Output = Result<Box<dyn Evaluator>, Error>> + Send>>;
-pub(crate) type ReplFactory = fn() -> StartedRepl;
-
-pub(crate) fn start_repl() -> StartedRepl {
-    Box::pin(async { Ok(Box::new(Repl::start().await?) as Box<dyn Evaluator>) })
-}
-
-impl State {
-    pub(crate) fn variables(&self) -> &BTreeMap<String, Value> {
-        static EMPTY: BTreeMap<String, Value> = BTreeMap::new();
-        self.repl.as_ref().map_or(&EMPTY, |repl| repl.variables())
-    }
-}
-
-pub(crate) struct Runner {
-    host: Arc<dyn Host>,
-    cancel: CancellationToken,
-    limits: Limits,
-    start: Instant,
-    model_calls: Mutex<usize>,
-    tool_calls: Mutex<usize>,
-    tools: BTreeMap<String, ToolSpec>,
-    start_repl: ReplFactory,
-}
-
-impl Runner {
-    pub(crate) fn new(
-        host: Arc<dyn Host>,
-        cancel: CancellationToken,
-        limits: Limits,
-        start_repl: ReplFactory,
-    ) -> Self {
-        let tools = host
-            .tools()
-            .into_iter()
-            .take(MAX_TOOL_SPECS)
-            .filter(|tool| !tool.name.is_empty())
-            .map(|tool| (tool.name.clone(), tool))
-            .collect();
-        Self {
-            host,
-            cancel,
-            limits,
-            start: Instant::now(),
-            model_calls: Mutex::new(0),
-            tool_calls: Mutex::new(0),
-            tools,
-            start_repl,
-        }
-    }
-
-    fn remaining(&self) -> Result<Duration, Error> {
-        if self.cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        self.limits
-            .timeout
-            .checked_sub(self.start.elapsed())
-            .filter(|remaining| !remaining.is_zero())
-            .ok_or(Error::TimedOut)
-    }
-
-    async fn wait<T>(&self, future: impl Future<Output = T>) -> Result<T, Error> {
-        let remaining = self.remaining()?;
-        tokio::select! {
-            biased;
-            _ = self.cancel.cancelled() => Err(Error::Cancelled),
-            result = tokio::time::timeout(remaining, future) => result.map_err(|_| Error::TimedOut),
-        }
-    }
-
-    async fn call_tool(&self, name: &str, arguments: Value) -> Result<Value, Error> {
-        if !self.tools.contains_key(name) {
-            return Err(Error::Evaluation(format!("tool `{name}` is not available")));
-        }
-        if !arguments.is_object() {
-            return Err(Error::Evaluation(
-                "tool arguments must be a JSON object".into(),
-            ));
-        }
-        check_value_size(&arguments)?;
-        reserve(&self.tool_calls, self.limits.tool_calls, Error::ToolBudget)?;
-        let result = self
-            .wait(self.host.call_tool(name, arguments))
-            .await?
-            .map_err(|error| Error::Evaluation(truncate(error, MAX_VALUE_BYTES)))?;
-        check_value_size(&result)?;
-        Ok(result)
-    }
-
-    async fn child(&self, task: &str, inputs: Value, depth: usize) -> Result<Value, Error> {
-        self.remaining()?;
-        if depth > self.limits.depth {
-            return Err(Error::DepthLimit);
-        }
-        if *self.model_calls.lock().expect("model budget available") >= self.limits.model_calls {
-            return Err(Error::ModelBudget);
-        }
-        let input_object = inputs
-            .as_object()
-            .ok_or_else(|| Error::Evaluation("invoke inputs must be a JSON object".into()))?;
-        if task.len() > MAX_CELL_BYTES {
-            return Err(Error::Limit("prompt size"));
-        }
-        check_value_size(&inputs)?;
-        let mut state = State::default();
-        let input_cell = child_inputs_source(input_object)?;
-        self.evaluate(&mut state, &input_cell, depth).await?;
-        self.prompt(&mut state, task, ValueType::Any, depth, Some(input_object))
-            .await
-    }
-
-    fn announce_restart(&self, state: &mut State, depth: usize) {
-        if std::mem::take(&mut state.restart_pending) {
-            state.history.clear();
-            self.host.event(Event::ReplRestarted { depth });
-        }
-    }
-
-    pub(crate) async fn prompt(
-        &self,
-        state: &mut State,
-        task: &str,
-        expected: ValueType,
-        depth: usize,
-        inputs: Option<&Map<String, Value>>,
-    ) -> Result<Value, Error> {
-        self.remaining()?;
-        self.announce_restart(state, depth);
-        self.host.event(Event::InvokeStarted { depth });
-        let result = self.run_loop(state, task, expected, depth, inputs).await;
-        self.host.event(Event::InvokeFinished { depth });
-        result
-    }
-
-    async fn run_loop(
-        &self,
-        state: &mut State,
-        task: &str,
-        expected: ValueType,
-        depth: usize,
-        inputs: Option<&Map<String, Value>>,
-    ) -> Result<Value, Error> {
-        let system = self.system_prompt()?;
-        let mut input = json!({
-            "task": task,
-            "variables": state.variables(),
-            "expected_result": expected.name(),
-        });
-        if let Some(inputs) = inputs {
-            input["inputs"] = Value::Object(inputs.clone());
-        }
-        push_history(&mut state.history, Role::User, input.to_string());
-
-        for _ in 0..self.limits.iterations {
-            self.remaining()?;
-            reserve(
-                &self.model_calls,
-                self.limits.model_calls,
-                Error::ModelBudget,
-            )?;
-            self.host.event(Event::ModelStarted { depth });
-            let messages: Vec<_> = std::iter::once(system.clone())
-                .chain(state.history.iter().cloned())
-                .collect();
-            let reply = self
-                .wait(self.host.complete_cell(&messages))
-                .await?
-                .map_err(|error| Error::Model(truncate(error, MAX_VALUE_BYTES)))?;
-            let source = match reply {
-                ModelReply::Code(source) => source,
-                ModelReply::Truncated(partial) => {
-                    if !partial.trim().is_empty() {
-                        push_history(
-                            &mut state.history,
-                            Role::Assistant,
-                            truncate(partial, MAX_CELL_BYTES),
-                        );
-                    }
-                    let error = Error::Evaluation(
-                        "The model output was cut off at its token limit. That cell was not run. \
-                         Write a new, shorter, complete Rust cell. Use separate complete cells for longer work."
-                            .into(),
-                    );
-                    push_history(
-                        &mut state.history,
-                        Role::User,
-                        observation(None, Some(&error), false),
-                    );
-                    self.host.event(Event::ModelOutputTruncated { depth });
-                    continue;
-                }
-            };
-
-            if source.len() > MAX_CELL_BYTES {
-                push_history(
-                    &mut state.history,
-                    Role::Assistant,
-                    truncate(source, MAX_CELL_BYTES),
-                );
-                push_history(
-                    &mut state.history,
-                    Role::User,
-                    observation(None, Some(&Error::Limit("code cell size")), false),
-                );
-                continue;
-            }
-
-            let result = self.eval_cell(state, &source, depth).await;
-            push_history(&mut state.history, Role::Assistant, source);
-            match result {
-                Ok((evaluation, true)) if expected.accepts(&evaluation.value) => {
-                    push_history(
-                        &mut state.history,
-                        Role::User,
-                        observation(Some(&evaluation), None, true),
-                    );
-                    return Ok(evaluation.value);
-                }
-                Ok((evaluation, true)) => {
-                    let error = Error::Evaluation(format!("finish() expected {}", expected.name()));
-                    push_history(
-                        &mut state.history,
-                        Role::User,
-                        observation(Some(&evaluation), Some(&error), false),
-                    );
-                }
-                Ok((evaluation, false)) => {
-                    push_history(
-                        &mut state.history,
-                        Role::User,
-                        observation(Some(&evaluation), None, false),
-                    );
-                }
-                Err(error @ (Error::Cancelled | Error::TimedOut | Error::Worker(_))) => {
-                    return Err(error);
-                }
-                Err(error) => {
-                    push_history(
-                        &mut state.history,
-                        Role::User,
-                        observation(None, Some(&error), false),
-                    );
-                }
-            }
-        }
-        Err(Error::IterationLimit)
-    }
-
-    fn system_prompt(&self) -> Result<Message, Error> {
-        let tools = self
-            .tools
-            .values()
-            .map(|tool| {
-                json!({
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.parameters,
-                })
-            })
-            .collect::<Vec<_>>();
-        let manifest = json!(tools);
-        if manifest.to_string().len() > MAX_CELL_BYTES {
-            return Err(Error::Limit("tool manifest size"));
-        }
-        Ok(Message {
-            role: Role::System,
-            content: format!("{SYSTEM_PROMPT}\nTool manifest: {manifest}"),
-        })
-    }
-
-    pub(crate) async fn eval_user(
-        &self,
-        state: &mut State,
-        source: &str,
-    ) -> Result<Evaluation, Error> {
-        self.remaining()?;
-        self.announce_restart(state, 0);
-        let (evaluation, _) = self.eval_cell(state, source, 0).await?;
-        push_history(
-            &mut state.history,
-            Role::User,
-            json!({"user_repl": {"output": evaluation.output, "value": evaluation.value}})
-                .to_string(),
-        );
-        Ok(evaluation)
-    }
-
-    pub(crate) async fn eval_binding(&self, state: &mut State, source: &str) -> Result<(), Error> {
-        // The source is built only by the host from a validated binding name
-        // and escaped data literals. Keep this cell out of the model trace.
-        self.remaining()?;
-        self.announce_restart(state, 0);
-        self.evaluate(state, source, 0).await?;
-        Ok(())
-    }
-
-    async fn eval_cell(
-        &self,
-        state: &mut State,
-        source: &str,
-        depth: usize,
-    ) -> Result<(Evaluation, bool), Error> {
-        self.host.event(Event::CodeStarted {
-            depth,
-            source: source.to_owned(),
-        });
-        let result = self.evaluate(state, source, depth).await;
-        let (evaluation, error, finished) = match &result {
-            Ok((evaluation, finished)) => (Some(evaluation.clone()), None, *finished),
-            Err(error) => (None, Some(error.to_string()), false),
-        };
-        self.host.event(Event::CodeFinished {
-            depth,
-            evaluation,
-            error,
-            finished,
-        });
-        result
-    }
-
-    async fn evaluate(
-        &self,
-        state: &mut State,
-        source: &str,
-        depth: usize,
-    ) -> Result<(Evaluation, bool), Error> {
-        self.remaining()?;
-        let mut repl = match state.repl.take() {
-            Some(repl) => repl,
-            None => self.wait((self.start_repl)()).await??,
-        };
-
-        // Take ownership out of persistent state before entering the worker. If
-        // the surrounding Grok turn is dropped, the in-flight worker drops with it.
-        state.restart_pending = true;
-        let mut callback = CellEffects {
-            runner: self,
-            depth,
-            finished: None,
-            terminal: None,
-        };
-        let result = self.wait(repl.evaluate(source, &mut callback)).await?;
-        if !matches!(
-            result,
-            Err(Error::Worker(_) | Error::Cancelled | Error::TimedOut)
-        ) {
-            state.restart_pending = false;
-            state.repl = Some(repl);
-        }
-
-        if let Some(error) = callback.terminal {
-            return Err(error);
-        }
-        let mut evaluation = result?;
-        if let Some(value) = callback.finished {
-            evaluation.value = value;
-            Ok((evaluation, true))
-        } else {
-            Ok((evaluation, false))
-        }
-    }
-}
-
-struct CellEffects<'a> {
-    runner: &'a Runner,
-    depth: usize,
-    finished: Option<Value>,
-    terminal: Option<Error>,
-}
-
-#[async_trait]
-impl Callback for CellEffects<'_> {
-    async fn request(&mut self, request: HostRequest) -> Result<Value, Error> {
-        if self.finished.is_some() || self.terminal.is_some() {
-            return Err(Error::Evaluation("this cell has already finished".into()));
-        }
-        match request {
-            HostRequest::Finish(value) => {
-                check_value_size(&value)?;
-                self.finished = Some(value);
-                Ok(Value::Null)
-            }
-            HostRequest::Tool { name, arguments } => self.runner.call_tool(&name, arguments).await,
-            HostRequest::Invoke { task, inputs } => {
-                match self.runner.child(&task, inputs, self.depth + 1).await {
-                    Err(error @ (Error::Cancelled | Error::TimedOut | Error::ModelBudget)) => {
-                        let description = error.to_string();
-                        self.terminal = Some(error);
-                        Err(Error::Evaluation(description))
-                    }
-                    result => result,
-                }
-            }
-        }
-    }
-}
-
-fn reserve(count: &Mutex<usize>, limit: usize, error: Error) -> Result<(), Error> {
-    let mut count = count.lock().expect("Jaz budget available");
-    if *count >= limit {
-        return Err(error);
-    }
-    *count += 1;
     Ok(())
 }
 
-pub(crate) fn truncate(mut text: String, max_bytes: usize) -> String {
-    const SUFFIX: &str = "\n[truncated]";
-    if text.len() > max_bytes {
-        text.truncate(text.floor_char_boundary(max_bytes.saturating_sub(SUFFIX.len())));
-        text.push_str(SUFFIX);
+pub(crate) fn check_data(v: &Value) -> Result<(), Error> {
+    match v {
+        Value::Number(n)
+            if n.as_f64()
+                .is_none_or(|x| x.abs() >= 9_007_199_254_740_992.0 && x.fract() == 0.0) =>
+        {
+            Err(Error::Evaluation(
+                "Unsafe JavaScript integer; pass a decimal string".into(),
+            ))
+        }
+        Value::Object(m) => m.values().try_for_each(check_data),
+        Value::Array(a) => a.iter().try_for_each(check_data),
+        _ => Ok(()),
+    }
+}
+
+// JSON.parse preserves "__proto__" as a data key. Never interpolate unquoted user text.
+fn literal(v: &Value) -> Result<String, Error> {
+    check_data(v)?;
+    let text = v.to_string();
+    if text.len() > MAX_SOURCE {
+        return Err(Error::Limit("input size"));
+    }
+    Ok(format!("__parse({})", Value::String(text)))
+}
+
+fn brief(mut text: String, limit: usize) -> String {
+    if text.len() > limit {
+        text.truncate(text.floor_char_boundary(limit));
+        text.push_str("… [preview truncated]");
     }
     text
 }
 
-fn observation(evaluation: Option<&Evaluation>, error: Option<&Error>, finished: bool) -> String {
-    json!({
-        "observation": {
-            "output": evaluation.map(|evaluation| &evaluation.output),
-            "value": evaluation.map(|evaluation| &evaluation.value),
-            "error": error.map(ToString::to_string),
-            "finished": finished,
+impl From<xai_js_repl::Error> for Error {
+    fn from(e: xai_js_repl::Error) -> Self {
+        match e {
+            xai_js_repl::Error::Worker(s) => Self::Worker(s),
+            xai_js_repl::Error::Cancelled => Self::Cancelled,
+            xai_js_repl::Error::Evaluation(s) => Self::Evaluation(s),
         }
-    })
-    .to_string()
+    }
 }
 
-fn push_history(history: &mut VecDeque<Message>, role: Role, content: String) {
-    history.push_back(Message { role, content });
-    let mut bytes = history
-        .iter()
-        .map(|message| message.content.len())
-        .sum::<usize>();
-    while bytes > MAX_HISTORY_BYTES || history.len() > MAX_HISTORY_MESSAGES {
-        let Some(removed) = history.pop_front() else {
-            break;
+pub(crate) struct Tree {
+    pub host: Arc<dyn Host>,
+    pub limits: Limits,
+    pub cancel: CancellationToken,
+    pub scope: Value,
+    pub live: Semaphore,
+    calls: AtomicUsize,
+    tools: AtomicUsize,
+    pub failure: Mutex<Option<Error>>,
+    next_cell: AtomicUsize,
+    sampling: Semaphore,
+}
+
+impl Tree {
+    fn new(
+        host: Arc<dyn Host>,
+        limits: Limits,
+        cancel: CancellationToken,
+        scope: Value,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            host,
+            limits,
+            cancel: cancel.child_token(),
+            scope,
+            live: Semaphore::new(16),
+            sampling: Semaphore::new(MAX_PARALLEL_INVOKES),
+            calls: AtomicUsize::new(0),
+            tools: AtomicUsize::new(0),
+            next_cell: AtomicUsize::new(0),
+            failure: Mutex::new(None),
+        })
+    }
+
+    pub fn reserve(&self, depth: usize, model: bool) -> Result<usize, Error> {
+        if self.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        if let Some(err) = self.failure.lock().unwrap().clone() {
+            return Err(err);
+        }
+        let counter = if model { &self.calls } else { &self.tools };
+        let id = counter.fetch_add(1, Ordering::Relaxed);
+        let result = if model {
+            if id >= self.limits.model_calls {
+                Err(Error::ModelBudget)
+            } else {
+                self.host.reserve_model(depth)
+            }
+        } else if id >= self.limits.tool_calls {
+            Err(Error::ToolBudget)
+        } else {
+            self.host.reserve_tool(depth)
         };
-        bytes -= removed.content.len();
+        if let Err(e) = &result {
+            self.failure
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| e.clone());
+        }
+        result.map(|()| id)
     }
-    while history
-        .front()
-        .is_some_and(|first| first.role == Role::Assistant)
-    {
-        history.pop_front();
+
+    async fn bounded<T>(&self, work: impl Future<Output = Result<T, Error>>) -> Result<T, Error> {
+        let _cancel = self.cancel.clone().drop_guard();
+        tokio::select! {
+            biased;
+            _=self.cancel.cancelled()=>Err(Error::Cancelled),
+            result=tokio::time::timeout(self.limits.timeout,work)=>result.map_err(|_|Error::TimedOut)?
+        }
     }
 }
 
-pub(crate) fn check_value_size(value: &Value) -> Result<(), Error> {
-    if value.to_string().len() > MAX_VALUE_BYTES {
-        return Err(Error::Limit("value size"));
+pub async fn invoke_with_host(
+    inputs: Value,
+    host: Arc<dyn Host>,
+    cancel: CancellationToken,
+) -> Result<Value, Error> {
+    invoke_with_driver(inputs, host, cancel, drive_locally).await
+}
+
+/// Run an independent SDK realm under the embedding agent's scheduler.
+pub async fn invoke_with_driver(
+    inputs: Value,
+    host: Arc<dyn Host>,
+    cancel: CancellationToken,
+    drive: impl AsyncFnOnce(&mut Turn<'_>) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    run_sdk(
+        inputs,
+        host,
+        cancel,
+        Limits::default(),
+        ValueType::Any,
+        json!({}),
+        drive,
+    )
+    .await
+}
+
+pub(crate) async fn run_sdk(
+    inputs: Value,
+    host: Arc<dyn Host>,
+    cancel: CancellationToken,
+    limits: Limits,
+    expected: ValueType,
+    scope: Value,
+    drive: impl AsyncFnOnce(&mut Turn<'_>) -> Result<Value, Error>,
+) -> Result<Value, Error> {
+    let tree = Tree::new(host, limits, cancel, scope);
+    let mut session = Session::with_limits(limits);
+    let mut bridge = Bridge::root(tree.clone(), true);
+    tree.bounded(session.run_with_driver(&mut bridge, inputs, expected, drive))
+        .await
+}
+
+/// A single invocation. Each step samples once, executes at most one
+/// complete cell and records its observation before returning to the driver.
+pub struct Turn<'a> {
+    session: &'a mut Session,
+    bridge: &'a mut Bridge,
+    system: String,
+    expected: ValueType,
+    remaining: usize,
+}
+
+impl Turn<'_> {
+    pub async fn step(&mut self) -> Result<Option<Value>, Error> {
+        self.remaining = self.remaining.checked_sub(1).ok_or(Error::IterationLimit)?;
+        let b = &mut *self.bridge;
+        let depth = b.depth;
+        let tree = b.tree.clone();
+        let mut messages = vec![Message {
+            role: Role::System,
+            content: self.system.clone(),
+        }];
+        messages.extend_from_slice(&self.session.messages);
+        let reply = {
+            let _slot = tree
+                .sampling
+                .acquire()
+                .await
+                .map_err(|_| Error::Cancelled)?;
+            tree.reserve(depth, true)?;
+            tree.host.event(Event::ModelStarted { depth });
+            tree.host
+                .complete_cell_at_depth(&messages, depth)
+                .await
+                .map_err(Error::Model)?
+        };
+        let source = match reply {
+            ModelReply::Code(code) => code,
+            ModelReply::Truncated(prefix) => {
+                if b.sdk {
+                    return Err(Error::Model(
+                        "The model output was cut off at its token limit".into(),
+                    ));
+                }
+                tree.host.event(Event::ModelOutputTruncated { depth });
+                if !prefix.is_empty() {
+                    self.session.push(Role::Assistant, prefix)
+                }
+                self.session.push(Role::User,"The model output was cut off at its token limit. Nothing ran. Send a smaller complete script.".into());
+                return Ok(None);
+            }
+        };
+        let (evaluation, _, finished) = self.session.step(b, &source, self.expected).await?;
+        Ok(finished.then_some(evaluation.value))
     }
-    Ok(())
+}
+
+// Standalone SDK callers and isolated JS children have no SessionActor.
+pub(crate) async fn drive_locally(turn: &mut Turn<'_>) -> Result<Value, Error> {
+    loop {
+        if let Some(value) = turn.step().await? {
+            return Ok(value);
+        }
+    }
+}
+
+struct Checkpoint {
+    realm: Arc<xai_js_repl::Snapshot>,
+    messages: Vec<Message>,
+    history: Vec<Value>,
+    last: Option<Value>,
+}
+
+/// A console keeps one realm. A child invocation always owns a fresh session.
+#[derive(Default)]
+pub struct Session {
+    limits: Limits,
+    repl: Option<Repl>,
+    last_result: Option<Value>,
+    history: Vec<Value>,
+    messages: Vec<Message>,
+    interrupted: bool,
+    checkpoint: Option<Checkpoint>,
+}
+
+impl Session {
+    pub fn with_limits(limits: Limits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
+
+    pub fn variables(&self) -> &BTreeMap<String, Value> {
+        static EMPTY: BTreeMap<String, Value> = BTreeMap::new();
+        self.repl.as_ref().map_or(&EMPTY, Repl::variables)
+    }
+    pub fn last_result(&self) -> Option<&Value> {
+        self.last_result.as_ref()
+    }
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+        self.messages.clear();
+    }
+    pub fn clear(&mut self) {
+        *self = Self::with_limits(self.limits);
+    }
+
+    /// Replace this session's checkpoint. External effects and budgets are never restored.
+    pub async fn snapshot(&mut self) -> Result<(), Error> {
+        let realm = self
+            .repl
+            .as_ref()
+            .filter(|_| !self.interrupted)
+            .ok_or_else(|| Error::Evaluation("No live Jaz session".into()))?
+            .snapshot()
+            .await?;
+        self.checkpoint = Some(Checkpoint {
+            realm: Arc::new(realm),
+            messages: self.messages.clone(),
+            history: self.history.clone(),
+            last: self.last_result.clone(),
+        });
+        Ok(())
+    }
+
+    pub async fn restore(&mut self) -> Result<(), Error> {
+        let saved = self
+            .checkpoint
+            .as_ref()
+            .filter(|_| !self.interrupted)
+            .ok_or_else(|| Error::Evaluation("No Jaz checkpoint".into()))?;
+        self.interrupted = true;
+        self.repl
+            .as_mut()
+            .unwrap()
+            .restore(saved.realm.clone())
+            .await?;
+        self.messages.clone_from(&saved.messages);
+        self.history.clone_from(&saved.history);
+        self.last_result.clone_from(&saved.last);
+        self.interrupted = false;
+        Ok(())
+    }
+
+    async fn init(&mut self, b: &Bridge, inputs: &Value) -> Result<(), Error> {
+        let data = inputs
+            .as_object()
+            .ok_or_else(|| Error::Evaluation("Expected an object of named inputs".into()))?;
+        if self.interrupted {
+            self.clear();
+            b.tree.host.event(Event::ReplRestarted { depth: b.depth });
+        }
+        if self.repl.is_none() {
+            let mut code = format!("{}\n{}\n", cell::PRELUDE, HELPERS);
+            if !b.sdk {
+                code.push_str("let task, jaz_last;\n");
+            }
+            let empty = serde_json::Map::new();
+            let scope = if b.sdk {
+                b.tree
+                    .scope
+                    .as_object()
+                    .ok_or_else(|| Error::Evaluation("Expected scope object".into()))?
+            } else {
+                &empty
+            };
+            for (name, value) in scope.iter().chain(data) {
+                if name != "task" {
+                    validate_data_name(name)?;
+                }
+                if scope.contains_key(name) && data.contains_key(name) {
+                    return Err(Error::Evaluation(format!(
+                        "Input conflicts with scope: {name}"
+                    )));
+                }
+                if name == "task" && !b.sdk {
+                    continue;
+                }
+                code.push_str(&format!("const {name}={};\n", literal(value)?));
+            }
+            if code.len() > 2 * MAX_SOURCE {
+                return Err(Error::Limit("input size"));
+            }
+            self.repl = Some(Repl::start(&code).await?);
+        }
+        if !b.sdk
+            && let Some(task) = data.get("task")
+        {
+            self.bind("task", task, true).await?;
+        }
+        Ok(())
+    }
+
+    async fn bind(&mut self, name: &str, v: &Value, exists: bool) -> Result<(), Error> {
+        let source = format!(
+            "{}{name}={};void 0;",
+            if exists { "" } else { "let " },
+            literal(v)?
+        );
+        self.repl.as_mut().unwrap().eval(&source).await?;
+        Ok(())
+    }
+
+    pub async fn bind_data(
+        &mut self,
+        name: &str,
+        value: &Value,
+        host: Arc<dyn Host>,
+        cancel: CancellationToken,
+    ) -> Result<(), Error> {
+        validate_data_name(name)?;
+        let tree = Tree::new(host, self.limits, cancel, json!({}));
+        tree.bounded(async {
+            self.init(&Bridge::root(tree.clone(), false), &json!({}))
+                .await?;
+            self.bind(name, value, self.variables().contains_key(name))
+                .await
+        })
+        .await
+    }
+
+    pub async fn eval(
+        &mut self,
+        source: &str,
+        host: Arc<dyn Host>,
+        cancel: CancellationToken,
+    ) -> Result<Evaluation, Error> {
+        let tree = Tree::new(host, self.limits, cancel, json!({}));
+        let mut b = Bridge::root(tree.clone(), false);
+        tree.bounded(async {
+            self.init(&b, &json!({})).await?;
+            let (evaluation, error, _) = self.step(&mut b, source, ValueType::Any).await?;
+            if let Some(e) = error {
+                return Err(Error::Evaluation(e));
+            }
+            Ok(evaluation)
+        })
+        .await
+    }
+
+    pub async fn prompt(
+        &mut self,
+        task: &str,
+        host: Arc<dyn Host>,
+        cancel: CancellationToken,
+    ) -> Result<Value, Error> {
+        self.prompt_typed(task, ValueType::Any, host, cancel).await
+    }
+
+    pub async fn prompt_typed(
+        &mut self,
+        task: &str,
+        expected: ValueType,
+        host: Arc<dyn Host>,
+        cancel: CancellationToken,
+    ) -> Result<Value, Error> {
+        self.prompt_capture(task, expected, None, host, cancel)
+            .await
+    }
+
+    pub async fn prompt_capture(
+        &mut self,
+        task: &str,
+        expected: ValueType,
+        name: Option<&str>,
+        host: Arc<dyn Host>,
+        cancel: CancellationToken,
+    ) -> Result<Value, Error> {
+        self.prompt_capture_with_driver(task, expected, name, host, cancel, drive_locally)
+            .await
+    }
+
+    /// Keep capture, cancellation and binding updates inside the REPL boundary.
+    pub async fn prompt_capture_with_driver(
+        &mut self,
+        task: &str,
+        expected: ValueType,
+        name: Option<&str>,
+        host: Arc<dyn Host>,
+        cancel: CancellationToken,
+        drive: impl AsyncFnOnce(&mut Turn<'_>) -> Result<Value, Error>,
+    ) -> Result<Value, Error> {
+        if let Some(name) = name {
+            validate_data_name(name)?
+        }
+        let tree = Tree::new(host, self.limits, cancel, json!({}));
+        let mut b = Bridge::root(tree.clone(), false);
+        tree.bounded(async {
+            let value = self
+                .run_with_driver(&mut b, json!({"task":task}), expected, drive)
+                .await?;
+            let mut code = String::new();
+            if let Some(name) = name {
+                let decl = if self.variables().contains_key(name) {
+                    ""
+                } else {
+                    "let "
+                };
+                code.push_str(&format!("{decl}{name}={};", literal(&value)?));
+            }
+            code.push_str(&format!("jaz_last={};void 0;", literal(&value)?));
+            self.repl.as_mut().unwrap().eval(&code).await?;
+            self.last_result = Some(value.clone());
+            Ok(value)
+        })
+        .await
+    }
+
+    pub(crate) async fn run(
+        &mut self,
+        b: &mut Bridge,
+        inputs: Value,
+        expected: ValueType,
+    ) -> Result<Value, Error> {
+        self.run_with_driver(b, inputs, expected, drive_locally)
+            .await
+    }
+
+    async fn run_with_driver(
+        &mut self,
+        b: &mut Bridge,
+        inputs: Value,
+        expected: ValueType,
+        drive: impl AsyncFnOnce(&mut Turn<'_>) -> Result<Value, Error>,
+    ) -> Result<Value, Error> {
+        let depth = b.depth;
+        b.tree.host.event(Event::InvokeStarted { depth });
+        let result = async {
+            self.init(b, &inputs).await?;
+            let system = b.instructions(expected)?;
+            self.push_inputs(inputs);
+            let remaining = self.limits.iterations;
+            drive(&mut Turn {
+                session: self,
+                bridge: b,
+                system,
+                expected,
+                remaining,
+            })
+            .await
+        }
+        .await;
+        b.tree.host.event(Event::InvokeFinished { depth });
+        result
+    }
+
+    fn push_inputs(&mut self, inputs: Value) {
+        let input = inputs
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(k, v)| format!("{k} = {}", brief(v.to_string(), 8192)))
+            .collect::<Vec<_>>()
+            .join("\n");
+        self.push(
+            Role::User,
+            format!(
+                "Named inputs:\n{input}\nAvailable bindings: {:?}",
+                self.variables()
+            ),
+        );
+    }
+
+    fn push(&mut self, role: Role, text: String) {
+        self.messages.push(Message {
+            role,
+            content: brief(text, 32768),
+        });
+        while self.messages.len() > 64
+            || self.messages.iter().map(|m| m.content.len()).sum::<usize>() > 128 * 1024
+        {
+            self.messages.remove(0);
+        }
+    }
+
+    async fn step(
+        &mut self,
+        b: &mut Bridge,
+        source: &str,
+        expected: ValueType,
+    ) -> Result<(Evaluation, Option<String>, bool), Error> {
+        if source.len() > MAX_SOURCE {
+            return Err(Error::Limit("code cell size"));
+        }
+        let source = cell::javascript_source(source);
+        let tree = b.tree.clone();
+        let depth = b.depth;
+        let cell_id = tree.next_cell.fetch_add(1, Ordering::Relaxed);
+        b.cell_id = cell_id;
+        b.effects.clear();
+        tree.host.event(Event::CodeStarted {
+            depth,
+            cell_id,
+            source: source.to_owned(),
+        });
+        // Dropping an in-flight future (e.g. Ctrl+C in the UI) must invalidate this realm.
+        self.interrupted = true;
+        let repl = self.repl.as_mut().unwrap();
+        let history = literal(&json!(self.history))?;
+        repl.eval(&format!("__history__=__freezeHistory({history});void 0;"))
+            .await?;
+        let result = cell::execute(repl, source, b.sdk, b, tree.cancel.clone()).await;
+        self.interrupted = matches!(
+            result,
+            Err(xai_js_repl::Error::Worker(_) | xai_js_repl::Error::Cancelled)
+        );
+        let fatal = |e: Error| {
+            tree.host.event(Event::CodeFinished {
+                depth,
+                cell_id,
+                evaluation: None,
+                error: Some(e.to_string()),
+                finished: true,
+            });
+            e
+        };
+        if let Some(e) = tree.failure.lock().unwrap().clone() {
+            return Err(fatal(e));
+        }
+        let mut error = None;
+        let mut finished = false;
+        let mut evaluation = Evaluation {
+            output: vec![],
+            value: Value::Null,
+        };
+        match result {
+            Ok(Outcome::Continue(v)) => {
+                evaluation.output = v.output;
+                evaluation.value = v.value;
+            }
+            Ok(Outcome::Return(mut v)) => {
+                let validation = if !expected.accepts(&v) {
+                    Err(format!(
+                        "Expected {}, got {}",
+                        expected.name(),
+                        brief(v.to_string(), 128)
+                    ))
+                } else if v.to_string().len() > MAX_RESULT {
+                    Err("Return exceeds 32 KiB".into())
+                } else {
+                    check_data(&v)
+                        .map_err(|e| e.to_string())
+                        .and_then(|_| b.validate(&mut v))
+                        .and_then(|_| tree.host.validate_return(&v, depth))
+                };
+                match validation {
+                    Ok(()) => {
+                        finished = true;
+                        evaluation.value = v
+                    }
+                    Err(e) => error = Some(e),
+                }
+            }
+            Ok(Outcome::Raise(e)) => {
+                tree.host.event(Event::CodeFinished {
+                    depth,
+                    cell_id,
+                    evaluation: None,
+                    error: Some(e.clone()),
+                    finished: true,
+                });
+                return Err(Error::Evaluation(e));
+            }
+            Err(xai_js_repl::Error::Evaluation(e)) if e == xai_js_repl::ENGINE_LIMIT => {
+                self.interrupted = true;
+                return Err(fatal(Error::Limit("engine resource")));
+            }
+            Err(xai_js_repl::Error::Evaluation(e)) => error = Some(e),
+            Err(e) => return Err(fatal(e.into())),
+        }
+        if let Some(message) = &mut error
+            && !b.effects.is_empty()
+        {
+            message.push_str(&format!(
+                "\nHost operations are not rolled back: {}. Check before retrying.",
+                b.effects.join(", ")
+            ));
+        }
+        let observation = error.clone().unwrap_or_else(|| {
+            let mut output = evaluation.output.clone();
+            if !finished && !evaluation.value.is_null() {
+                output.push(evaluation.value.to_string())
+            }
+            output.join("\n")
+        });
+        self.history.push(json!({"llm_response":brief(source.to_owned(),8192),"repl_output":brief(observation.clone(),8192),"repl_exception":error.as_ref().map(|e|brief(e.clone(),2048))}));
+        while self.history.len() > 32
+            || self
+                .history
+                .iter()
+                .map(|e| e.to_string().len())
+                .sum::<usize>()
+                > 64 * 1024
+        {
+            self.history.remove(0);
+        }
+        self.push(Role::Assistant, source.to_owned());
+        self.push(
+            Role::User,
+            if finished {
+                format!("Returned: {}", evaluation.value)
+            } else {
+                observation
+            },
+        );
+        tree.host.event(Event::CodeFinished {
+            depth,
+            cell_id,
+            evaluation: Some(evaluation.clone()),
+            error: error.clone(),
+            finished,
+        });
+        Ok((evaluation, error, finished))
+    }
 }
