@@ -1,0 +1,28 @@
+[package]
+name = "jillclimb_date_call"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_coerce = { path = "../jillclimb_coerce" }
+jillclimb_constructor_prototype = { path = "../jillclimb_constructor_prototype" }
+jillclimb_date = { path = "../jillclimb_date" }
+jillclimb_date_fields = { path = "../jillclimb_date_fields" }
+jillclimb_date_string = { path = "../jillclimb_date_string" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_primitive = { path = "../jillclimb_primitive" }
+jillclimb_proxy_trap = { path = "../jillclimb_proxy_trap" }
+jillclimb_text_primitive = { path = "../jillclimb_text_primitive" }
+jillclimb_to_object = { path = "../jillclimb_to_object" }
+jillclimb_value = { path = "../jillclimb_value" }

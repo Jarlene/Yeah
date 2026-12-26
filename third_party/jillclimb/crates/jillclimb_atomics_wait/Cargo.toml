@@ -1,0 +1,29 @@
+[package]
+name = "jillclimb_atomics_wait"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_atomics = { path = "../jillclimb_atomics" }
+jillclimb_binary = { path = "../jillclimb_binary" }
+jillclimb_buffers = { path = "../jillclimb_buffers" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_clock = { path = "../jillclimb_clock" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_jobs = { path = "../jillclimb_jobs" }
+jillclimb_math = { path = "../jillclimb_math" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_promise_objects = { path = "../jillclimb_promise_objects" }
+jillclimb_property = { path = "../jillclimb_property" }
+jillclimb_realm_lease = { path = "../jillclimb_realm_lease" }
+jillclimb_shared_wait = { path = "../jillclimb_shared_wait" }
+jillclimb_value = { path = "../jillclimb_value" }

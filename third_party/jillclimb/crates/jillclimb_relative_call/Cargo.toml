@@ -1,0 +1,30 @@
+[package]
+name = "jillclimb_relative_call"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_coerce = { path = "../jillclimb_coerce" }
+jillclimb_constructor_prototype = { path = "../jillclimb_constructor_prototype" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intl_option = { path = "../jillclimb_intl_option" }
+jillclimb_intl_record = { path = "../jillclimb_intl_record" }
+jillclimb_intl_render = { path = "../jillclimb_intl_render" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_locale_list = { path = "../jillclimb_locale_list" }
+jillclimb_locale_request = { path = "../jillclimb_locale_request" }
+jillclimb_number_localize = { path = "../jillclimb_number_localize" }
+jillclimb_number_round = { path = "../jillclimb_number_round" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_relative_format = { path = "../jillclimb_relative_format" }
+jillclimb_relative_style = { path = "../jillclimb_relative_style" }
+jillclimb_value = { path = "../jillclimb_value" }

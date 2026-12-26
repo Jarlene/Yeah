@@ -1,0 +1,20 @@
+[package]
+name = "xai-js-repl"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+description = "Persistent, bounded JillClimb JavaScript REPL with asynchronous host callbacks"
+
+[dependencies]
+async-trait = { workspace = true }
+jillclimb = { path = "../../../third_party/jillclimb/crates/jillclimb" }
+jillclimb_local_storage = { path = "../../../third_party/jillclimb/crates/jillclimb_local_storage" }
+jillclimb_parser = { path = "../../../third_party/jillclimb/crates/jillclimb_parser" }
+jillclimb_snapshot_codec = { path = "../../../third_party/jillclimb/crates/jillclimb_snapshot_codec" }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["sync", "rt", "macros"] }
+tokio-util = { workspace = true }
+
+[lints]
+workspace = true

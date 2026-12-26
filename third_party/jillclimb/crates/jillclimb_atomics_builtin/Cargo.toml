@@ -1,0 +1,28 @@
+[package]
+name = "jillclimb_atomics_builtin"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_atomics = { path = "../jillclimb_atomics" }
+jillclimb_atomics_wait = { path = "../jillclimb_atomics_wait" }
+jillclimb_bigint_store = { path = "../jillclimb_bigint_store" }
+jillclimb_buffer_builtin = { path = "../jillclimb_buffer_builtin" }
+jillclimb_buffers = { path = "../jillclimb_buffers" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_clock = { path = "../jillclimb_clock" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_primitive = { path = "../jillclimb_primitive" }
+jillclimb_shared_wait = { path = "../jillclimb_shared_wait" }
+jillclimb_value = { path = "../jillclimb_value" }
+jillclimb_view_access = { path = "../jillclimb_view_access" }

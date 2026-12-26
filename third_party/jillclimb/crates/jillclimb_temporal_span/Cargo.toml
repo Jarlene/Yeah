@@ -1,0 +1,19 @@
+[package]
+name = "jillclimb_temporal_span"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_binary = { path = "../jillclimb_binary" }
+jillclimb_calendar_math = { path = "../jillclimb_calendar_math" }
+jillclimb_duration = { path = "../jillclimb_duration" }
+jillclimb_temporal = { path = "../jillclimb_temporal" }
+jillclimb_temporal_math = { path = "../jillclimb_temporal_math" }

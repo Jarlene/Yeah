@@ -1,0 +1,20 @@
+[package]
+name = "jillclimb_image_snapshot"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_errors = { path = "../jillclimb_errors" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_records = { path = "../jillclimb_records" }
+jillclimb_sections = { path = "../jillclimb_sections" }
+jillclimb_snapshot = { path = "../jillclimb_snapshot" }
+jillclimb_utf16 = { path = "../jillclimb_utf16" }

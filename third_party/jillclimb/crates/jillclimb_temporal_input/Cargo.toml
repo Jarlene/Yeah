@@ -1,0 +1,26 @@
+[package]
+name = "jillclimb_temporal_input"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_bigint_store = { path = "../jillclimb_bigint_store" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_duration = { path = "../jillclimb_duration" }
+jillclimb_duration_string = { path = "../jillclimb_duration_string" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_temporal = { path = "../jillclimb_temporal" }
+jillclimb_temporal_fields = { path = "../jillclimb_temporal_fields" }
+jillclimb_temporal_object = { path = "../jillclimb_temporal_object" }
+jillclimb_temporal_read = { path = "../jillclimb_temporal_read" }
+jillclimb_temporal_source = { path = "../jillclimb_temporal_source" }
+jillclimb_value = { path = "../jillclimb_value" }

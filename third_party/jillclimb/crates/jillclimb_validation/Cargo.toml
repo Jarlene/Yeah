@@ -1,0 +1,21 @@
+[package]
+name = "jillclimb_validation"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_errors = { path = "../jillclimb_errors" }
+jillclimb_flow = { path = "../jillclimb_flow" }
+jillclimb_module_rows = { path = "../jillclimb_module_rows" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_records = { path = "../jillclimb_records" }
+jillclimb_region = { path = "../jillclimb_region" }
+jillclimb_sections = { path = "../jillclimb_sections" }

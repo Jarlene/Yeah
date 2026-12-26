@@ -1,0 +1,18 @@
+[package]
+name = "jillclimb_parse_stmt"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_lexer = { path = "../jillclimb_lexer" }
+jillclimb_parse_core = { path = "../jillclimb_parse_core" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_syntax = { path = "../jillclimb_syntax" }

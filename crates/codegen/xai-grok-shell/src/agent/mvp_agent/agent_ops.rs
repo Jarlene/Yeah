@@ -4991,7 +4991,7 @@ impl MvpAgent {
                     },
                     is_chat_kind,
                     None,
-                    None,
+                    Some(self.subagent_sampling_semaphore.clone()),
                     spawn_trace,
                 )
                 .await?

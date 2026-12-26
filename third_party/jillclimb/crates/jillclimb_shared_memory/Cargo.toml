@@ -1,0 +1,20 @@
+[package]
+name = "jillclimb_shared_memory"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+climb_identity = { path = "../climb_identity" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_shared_binding = { path = "../jillclimb_shared_binding" }
+jillclimb_shared_lane = { path = "../jillclimb_shared_lane" }
+jillclimb_shared_wait = { path = "../jillclimb_shared_wait" }
+jillclimb_typed_array = { path = "../jillclimb_typed_array" }

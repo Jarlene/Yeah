@@ -75,7 +75,14 @@ impl Archive {
 
 /// Append one completed turn to a directory resolved by Grok's session storage.
 pub(super) fn append(session_dir: &Path, turn: &TraceTurn) -> io::Result<()> {
-    let mut record = serde_json::to_vec(turn).map_err(invalid_data)?;
+    // Keep the live result intact while scrubbing the persisted copy, including
+    // nested output values, model-generated source and tool observations.
+    let mut archived = serde_json::to_value(turn).map_err(invalid_data)?;
+    if let Some(fields) = archived.as_object_mut() {
+        xai_grok_otel::redact_common::redact_metadata(fields);
+        fields.insert("version".into(), json!(2));
+    }
+    let mut record = serde_json::to_vec(&archived).map_err(invalid_data)?;
     if record.len() > MAX_RECORD_BYTES {
         return Err(invalid_data(
             "Jaz archive turn exceeds the record size limit",
@@ -279,11 +286,38 @@ mod tests {
         let mut trace = Trace::default();
         trace.begin(input, false);
         trace.observe(&Event::CodeStarted {
+            cell_id: 0,
             depth: 0,
             source: source.to_owned(),
         });
         trace.finish(Ok("finished"));
         trace
+    }
+
+    #[test]
+    fn archive_scrubs_credentials_and_loads_pre_js_traces() {
+        let dir = session_dir();
+        let mut file = open_archive(dir.path(), true).unwrap();
+        writeln!(
+            file,
+            "{}",
+            json!({
+                "input": "older",
+                "manual": false,
+                "steps": [{"depth": 0, "source": "old()", "outcome": null}],
+                "result": null
+            })
+        )
+        .unwrap();
+        drop(file);
+        let secret = "sk-CANARYabcdefghij1234567890";
+        let current = trace(secret, &format!("tool('lookup', {{key: '{secret}'}})"));
+        append(dir.path(), current.last().unwrap()).unwrap();
+        let saved = load(dir.path()).unwrap();
+        assert_eq!(saved.turn_count(), 2);
+        assert!(saved.steps_markdown(Some(1)).unwrap().contains("old()"));
+        assert!(!saved.binding(None).to_string().contains(secret));
+        assert!(current.last_steps().contains(secret));
     }
 
     #[test]
@@ -325,8 +359,9 @@ mod tests {
     #[test]
     fn caps_binding_size_without_discarding_the_latest_cell() {
         let mut trace = trace("long", "first()");
-        for _ in 0..28 {
+        for cell_id in 1..=28 {
             trace.observe(&Event::CodeStarted {
+                cell_id,
                 depth: 0,
                 source: format!("latest() {}", "\"é\n".repeat(6_000)),
             });

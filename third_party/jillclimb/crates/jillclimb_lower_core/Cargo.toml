@@ -1,0 +1,26 @@
+[package]
+name = "jillclimb_lower_core"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_bigint = { path = "../jillclimb_bigint" }
+jillclimb_bigint_convert = { path = "../jillclimb_bigint_convert" }
+jillclimb_errors = { path = "../jillclimb_errors" }
+jillclimb_lexer = { path = "../jillclimb_lexer" }
+jillclimb_literal = { path = "../jillclimb_literal" }
+jillclimb_patches = { path = "../jillclimb_patches" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_records = { path = "../jillclimb_records" }
+jillclimb_regexp_text = { path = "../jillclimb_regexp_text" }
+jillclimb_sections = { path = "../jillclimb_sections" }
+jillclimb_syntax = { path = "../jillclimb_syntax" }
+jillclimb_utf16 = { path = "../jillclimb_utf16" }

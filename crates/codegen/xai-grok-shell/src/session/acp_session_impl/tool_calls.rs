@@ -869,6 +869,13 @@ impl SessionActor {
                     .borrow()
                     .tool_bridge()
                     .tool_kind(&prepared.tool_name);
+                // The dispatch drainer runs on another task. Carry the host's
+                // wait policy across that boundary, never infer it from wire IDs.
+                let await_task_completion = authored_tool_kind
+                    == Some(xai_grok_tools::types::tool::ToolKind::Task)
+                    && JAZ_TOOL_RESULT
+                        .try_with(|capture| capture.id == prepared.call_id)
+                        .unwrap_or(false);
                 let authored_path_param_names = authored_tool_kind
                     .map(|kind| {
                         workflow_write_smoke_check::path_param_names_for_kind(
@@ -944,6 +951,7 @@ impl SessionActor {
                                     &session_id,
                                     origin,
                                     slot,
+                                    await_task_completion,
                                 )
                                 .await
                             };

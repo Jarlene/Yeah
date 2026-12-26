@@ -255,7 +255,7 @@ impl SessionActor {
     /// Expand skill slash references in interjection text into the `<skill_information>` envelope (loaded and substituted SKILL.md bodies).
     /// Interjections bypass turn-start slash resolution (`slash_commands::resolve`).
     /// Without this, a queued `/skill` row force-sent mid-turn, or a typed `/skill` interjection, reaches the model as a bare, unexpanded slash command.
-    async fn interjection_skill_information(&self, text: &str) -> Option<String> {
+    pub(super) async fn interjection_skill_information(&self, text: &str) -> Option<String> {
         // Mirror turn-start gating (`parse_slash_prefix`): only a leading slash invokes skills
         // "don't run /commit yet" is steering text, not an invocation
         if !text.trim_start().starts_with('/') {

@@ -1,0 +1,16 @@
+[package]
+name = "jillclimb_image_storage"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+climb_byte_location = { path = "../climb_byte_location" }
+jillclimb_policy = { path = "../jillclimb_policy" }

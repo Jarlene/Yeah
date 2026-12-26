@@ -1,0 +1,26 @@
+[package]
+name = "jillclimb_own_properties"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_array_like = { path = "../jillclimb_array_like" }
+jillclimb_call = { path = "../jillclimb_call" }
+jillclimb_descriptor_value = { path = "../jillclimb_descriptor_value" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_key_list = { path = "../jillclimb_key_list" }
+jillclimb_key_scope = { path = "../jillclimb_key_scope" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_property = { path = "../jillclimb_property" }
+jillclimb_proxy_trap = { path = "../jillclimb_proxy_trap" }
+jillclimb_to_object = { path = "../jillclimb_to_object" }
+jillclimb_value = { path = "../jillclimb_value" }

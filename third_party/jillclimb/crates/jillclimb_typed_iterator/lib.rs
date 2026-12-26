@@ -1,0 +1,156 @@
+//! Array iterators backed by a typed array and a live buffer witness.
+#![no_std]
+
+use core::pin::pin;
+
+use jillclimb_array_iterator::Item;
+use jillclimb_bigint_store::BigIntHost;
+use jillclimb_binary::Numeric;
+use jillclimb_buffers::BufferHost;
+use jillclimb_call::{BuiltinStep, Call, CallStep, ErrorKind};
+use jillclimb_heap::{Heap, HeapHost, ObjectKind};
+use jillclimb_intrinsic::{ArrayMethod, TypedArrayMethod};
+use jillclimb_policy::Fault;
+use jillclimb_typed_index::Index;
+use jillclimb_value::{ObjectId, Value};
+use jillclimb_view_access::Views;
+
+const TYPE_ERROR: BuiltinStep = BuiltinStep::Error(ErrorKind::Type);
+
+struct Cursor {
+    iterator: ObjectId,
+    source: ObjectId,
+}
+
+impl Cursor {
+    fn get<H>(heap: &Heap<H>, receiver: Value) -> Result<Option<Self>, Fault<H::Error>>
+    where
+        H: HeapHost,
+    {
+        let Value::Object(iterator) = receiver else {
+            return Ok(None);
+        };
+        let kind = heap.kind(iterator)?;
+        if let ObjectKind::ArrayIterator {
+            array: Some(source),
+            ..
+        } = kind
+            && matches!(heap.kind(source)?, ObjectKind::TypedArray { .. })
+        {
+            return Ok(Some(Self { iterator, source }));
+        }
+        Ok(None)
+    }
+}
+
+enum Element {
+    Immediate(Value),
+    Integer { bits: u64, signed: bool },
+}
+
+/// Only iterators retaining a typed array need a buffer witness.
+pub fn handles_next<H>(heap: &Heap<H>, receiver: Value) -> Result<bool, Fault<H::Error>>
+where
+    H: HeapHost,
+{
+    Ok(Cursor::get(heap, receiver)?.is_some())
+}
+
+/// Typed methods check the receiver and its bounds before creating an
+/// ordinary array iterator. Generic Array methods defer bounds checks.
+pub async fn create<H>(
+    views: &mut Views<'_, H>,
+    method: TypedArrayMethod,
+    call: Call<'_>,
+) -> Result<BuiltinStep, Fault<H::Error>>
+where
+    H: HeapHost + BufferHost + BigIntHost,
+{
+    if views.receiver(call)?.is_none() {
+        return Ok(TYPE_ERROR);
+    }
+    let method = if method == TypedArrayMethod::Keys {
+        ArrayMethod::Keys
+    } else if method == TypedArrayMethod::Values {
+        ArrayMethod::Values
+    } else if method == TypedArrayMethod::Entries {
+        ArrayMethod::Entries
+    } else {
+        return Err(Fault::InvalidState);
+    };
+    let step = pin!(jillclimb_array_iterator::begin(
+        views.host,
+        views.budget,
+        views.heap,
+        method,
+        call
+    ))
+    .await?;
+    let CallStep::Complete(done) = step else {
+        return Err(Fault::InvalidState);
+    };
+    Ok(done)
+}
+
+/// Handle a live typed source regardless of how its iterator was
+/// created. Other receivers and exhausted iterators use ordinary next.
+pub async fn next<H>(
+    views: &mut Views<'_, H>,
+    call: Call<'_>,
+) -> Result<Option<BuiltinStep>, Fault<H::Error>>
+where
+    H: HeapHost + BufferHost + BigIntHost,
+{
+    let host = views.host;
+    views.budget.check(host)?;
+    let Some(Cursor { iterator, source }) = Cursor::get(views.heap, call.receiver)? else {
+        return Ok(None);
+    };
+    views.budget.charge_fuel(host, 1).await?;
+    if call.new_target.is_some() {
+        return Ok(Some(TYPE_ERROR));
+    }
+    let Some(length) = views.length(source)? else {
+        return Ok(Some(TYPE_ERROR));
+    };
+    let cursor = views.heap.array_cursor(iterator)?;
+    if cursor.source() != source {
+        return Err(Fault::InvalidState);
+    }
+    let advanced = cursor.advance(views.heap, length)?;
+    let item = Item::for_step(&advanced);
+    let value = if let Some(index) = item.element() {
+        views.budget.charge_fuel(host, 1).await?;
+        let raw = views
+            .read(source, Index::At(index))?
+            .ok_or(Fault::InvalidState)?;
+        match raw {
+            Numeric::Number(x) => Element::Immediate(Value::Number(x)),
+            Numeric::BigInt64(bits) => Element::Integer {
+                bits: bits.cast_unsigned(),
+                signed: true,
+            },
+            Numeric::BigUint64(bits) => Element::Integer {
+                bits,
+                signed: false,
+            },
+        }
+    } else {
+        Element::Immediate(Value::Undefined)
+    };
+
+    // No guest calls occur between the current buffer witness and the
+    // read. Storage requests can now suspend without exposing any change.
+    pin!(item.reserve(host, views.budget, views.heap)).await?;
+    let staged = match value {
+        Element::Immediate(value) => {
+            jillclimb_bigint_result::Element::Immediate(host, views.budget, value)
+        }
+        Element::Integer { bits, signed } => {
+            let prepared = pin!(views.integers.prepare64(host, views.budget, bits, signed)).await?;
+            jillclimb_bigint_result::Element::Integer(prepared)
+        }
+    };
+    let result = staged.item(views.heap, advanced)?;
+    Ok(Some(BuiltinStep::Return(Value::Object(result))))
+}

@@ -10,8 +10,8 @@ use crate::util::grok_home::grok_home;
 
 const LEADER_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const DESKTOP_SOCKET_SUFFIX: &str = "-desktop";
-const LEGACY_JAZ_SOCKET_SUFFIXES: [&str; 4] = ["-jaz1", "-jaz2", "-jaz3", "-jaz4"];
-const JAZ_SOCKET_SUFFIX: &str = "-jaz5";
+const LEGACY_JAZ_SOCKET_SUFFIXES: [&str; 5] = ["-jaz1", "-jaz2", "-jaz3", "-jaz4", "-jaz5"];
+const JAZ_SOCKET_SUFFIX: &str = "-jaz6";
 
 /// Compute a short hash suffix from a WS URL for differentiating leader instances.
 /// Returns empty string for the default/production URL.
@@ -338,8 +338,8 @@ mod tests {
     fn no_override_falls_back_to_ws_url_derivation() {
         let root = Path::new("/home/u/.grok");
         let socket = resolve_socket_path(None, root, "", false);
-        assert_eq!(socket, root.join("leader-jaz5.sock"));
-        assert_eq!(lock_path_for_socket(&socket), root.join("leader-jaz5.lock"));
+        assert_eq!(socket, root.join("leader-jaz6.sock"));
+        assert_eq!(lock_path_for_socket(&socket), root.join("leader-jaz6.lock"));
     }
 
     #[test]
@@ -348,11 +348,11 @@ mod tests {
         let relay = "wss://custom.example/ws";
         assert_eq!(
             resolve_socket_path(None, root, "", true),
-            root.join("leader-desktop-jaz5.sock")
+            root.join("leader-desktop-jaz6.sock")
         );
         let socket = resolve_socket_path(None, root, relay, true);
         let relay_suffix = compute_ws_url_suffix(relay);
-        let suffix = format!("-desktop-jaz5{relay_suffix}");
+        let suffix = format!("-desktop-jaz6{relay_suffix}");
         assert_eq!(socket, root.join(format!("leader{suffix}.sock")));
         assert_ne!(
             socket,
@@ -377,6 +377,8 @@ mod tests {
             "-desktop-jaz4",
             "-jaz5",
             "-desktop-jaz5",
+            "-jaz6",
+            "-desktop-jaz6",
         ] {
             let production = root.join(format!("leader{marker}.sock"));
             assert_eq!(

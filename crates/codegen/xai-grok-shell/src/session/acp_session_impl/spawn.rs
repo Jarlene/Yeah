@@ -2079,7 +2079,7 @@ pub(crate) async fn spawn_session_actor(
         title_refresh_task: std::cell::RefCell::new(None),
         title_refresh_generation: std::cell::Cell::new(0),
         next_title_refresh_idx: std::cell::Cell::new(initial_title_refresh_idx),
-        jaz: Default::default(),
+        jaz: jaz::JazState::with_sampling_gate(sampling_gate.clone()),
         session_turn_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         streaming_turn_capture: parking_lot::Mutex::new(StreamingTurnCapture::default()),
         stream_apply_span: parking_lot::Mutex::new(None),
@@ -2088,7 +2088,9 @@ pub(crate) async fn spawn_session_actor(
         pending_image_strip: parking_lot::Mutex::new(std::collections::HashMap::new()),
         image_strip_rewrite_barrier: ImageStripRewriteBarrier::new(),
         sampler_handle,
-        sampling_gate,
+        // Root turns stay ungated. Only child sessions and JS child realms
+        // contend for the process-wide subagent sampling budget.
+        sampling_gate: sampling_gate.filter(|_| is_subagent_spawn),
         rebuild_spec: rebuild_spec.clone(),
         image_description_model,
         image_describe_cache: Arc::new(crate::session::image_describe::ImageDescribeCache::new()),

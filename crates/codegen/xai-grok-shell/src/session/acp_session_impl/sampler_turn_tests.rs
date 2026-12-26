@@ -146,7 +146,7 @@ fn inherited_cutoff_agrees_with_the_wire_echo_so_the_two_implementations_cannot_
 #[cfg(test)]
 mod subagent_sampling_gate_tests {
     use super::super::super::support::create_test_actor;
-    use super::super::acquire_subagent_sampling_permit;
+    use super::super::{AgentExecutionMode, acquire_subagent_sampling_permit};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -245,7 +245,7 @@ mod subagent_sampling_gate_tests {
         local
             .run_until(async {
                 let saturated = Arc::new(Semaphore::new(1));
-                let _held = saturated.clone().acquire_owned().await.unwrap();
+                let held = saturated.clone().acquire_owned().await.unwrap();
 
                 let (gw_tx, _gw_rx) = tokio::sync::mpsc::unbounded_channel();
                 let (p_tx, _p_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -255,7 +255,7 @@ mod subagent_sampling_gate_tests {
 
                 let queued = tokio::time::timeout(
                     Duration::from_millis(150),
-                    subagent.submit_turn_request(Default::default()),
+                    subagent.submit_turn_request(Default::default(), AgentExecutionMode::Chat),
                 )
                 .await;
                 assert!(
@@ -265,19 +265,43 @@ mod subagent_sampling_gate_tests {
 
                 let (gw_tx, _gw_rx) = tokio::sync::mpsc::unbounded_channel();
                 let (p_tx, _p_rx) = tokio::sync::mpsc::unbounded_channel();
-                let main = create_test_actor(0, 200_000, 80, gw_tx, p_tx).await;
+                let mut main = create_test_actor(0, 200_000, 80, gw_tx, p_tx).await;
+                main.jaz.child_sampling_gate = Some(saturated.clone());
                 assert!(main.sampling_gate.is_none());
                 let main = Arc::new(main);
 
                 let ran = tokio::time::timeout(
                     Duration::from_millis(150),
-                    main.submit_turn_request(Default::default()),
+                    main.submit_turn_request(Default::default(), AgentExecutionMode::Chat),
                 )
                 .await;
                 assert!(
                     ran.is_ok(),
                     "the main session must reach the sampler even while the gate is drained"
                 );
+                let jaz = |root| AgentExecutionMode::Jaz {
+                    request_id: xai_grok_sampler::RequestId::random(),
+                    root,
+                };
+                let child = main.submit_turn_request(Default::default(), jaz(false));
+                tokio::pin!(child);
+                assert!(futures::poll!(&mut child).is_pending());
+                assert!(
+                    tokio::time::timeout(
+                        Duration::from_secs(1),
+                        main.submit_turn_request(Default::default(), jaz(true)),
+                    )
+                    .await
+                    .is_ok(),
+                    "the Jaz root must not need a child permit"
+                );
+                assert!(futures::poll!(&mut child).is_pending());
+                drop(held);
+                assert!(
+                    tokio::time::timeout(Duration::from_secs(1), child).await.is_ok(),
+                    "a JS child must resume when the shared permit is released"
+                );
+                assert_eq!(saturated.available_permits(), 1);
                 assert!(
                     main.turn_stream_drained.lock().is_empty(),
                     "a result with no queued terminal event must release request ownership before returning"

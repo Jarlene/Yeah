@@ -1,0 +1,30 @@
+[package]
+name = "jillclimb_array_await"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_array_from = { path = "../jillclimb_array_from" }
+jillclimb_array_from_async = { path = "../jillclimb_array_from_async" }
+jillclimb_constructors = { path = "../jillclimb_constructors" }
+jillclimb_gc = { path = "../jillclimb_gc" }
+jillclimb_heap = { path = "../jillclimb_heap" }
+jillclimb_intrinsic = { path = "../jillclimb_intrinsic" }
+jillclimb_jobs = { path = "../jillclimb_jobs" }
+jillclimb_length = { path = "../jillclimb_length" }
+jillclimb_object_receiver = { path = "../jillclimb_object_receiver" }
+jillclimb_parked_owner = { path = "../jillclimb_parked_owner" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_programs = { path = "../jillclimb_programs" }
+jillclimb_promise_objects = { path = "../jillclimb_promise_objects" }
+jillclimb_snapshot = { path = "../jillclimb_snapshot" }
+jillclimb_value = { path = "../jillclimb_value" }
+jillclimb_vm_call = { path = "../jillclimb_vm_call" }

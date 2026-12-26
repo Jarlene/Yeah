@@ -1,0 +1,17 @@
+[package]
+name = "jillclimb_date"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_binary = { path = "../jillclimb_binary" }
+jillclimb_gregorian = { path = "../jillclimb_gregorian" }
+jillclimb_math = { path = "../jillclimb_math" }

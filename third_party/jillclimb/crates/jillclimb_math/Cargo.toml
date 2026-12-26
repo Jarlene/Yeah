@@ -1,0 +1,15 @@
+[package]
+name = "jillclimb_math"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "math.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+climb_float = { path = "../climb_float" }

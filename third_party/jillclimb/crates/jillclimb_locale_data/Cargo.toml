@@ -1,0 +1,16 @@
+[package]
+name = "jillclimb_locale_data"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_canonical_tag = { path = "../jillclimb_canonical_tag" }
+jillclimb_language_tag = { path = "../jillclimb_language_tag" }

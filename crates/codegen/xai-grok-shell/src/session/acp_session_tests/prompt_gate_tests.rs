@@ -61,6 +61,58 @@ fn spawn_persistence_drain(
     annotations
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn jaz_respects_the_prompt_gate_for_direct_and_modal_input() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for (modal, text) in [(false, "/jaz code let x = 1"), (true, "let x = 1")] {
+                let (gateway_tx, _rx) = mpsc::unbounded_channel();
+                let (tx, rx) = mpsc::unbounded_channel();
+                let annotations = spawn_persistence_drain(rx);
+                let mut actor = create_test_actor(0, 256_000, 85, gateway_tx, tx).await;
+                actor.hook_resolved_workspace_root = "/tmp".into();
+                let actor = Arc::new(actor);
+                if modal {
+                    actor.execute_jaz_command("js").await.unwrap();
+                }
+                *actor.hook_registry.borrow_mut() = Some(Arc::new(prompt_gate_registry(
+                    "echo 'blocked Jaz input' >&2; exit 2",
+                )));
+                let result = Box::pin(actor.handle_prompt(
+                    "p-jaz-blocked",
+                    text_prompt(text),
+                    PromptMode::Agent,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                    None,
+                    None,
+                    None,
+                ))
+                .await
+                .unwrap();
+                assert!(matches!(
+                    result.completion_kind,
+                    PromptCompletionKind::Cancelled {
+                        category: Some(crate::session::events::CancellationCategory::HookDenied),
+                        ..
+                    }
+                ));
+                tokio::task::yield_now().await;
+                assert!(
+                    annotations
+                        .borrow()
+                        .iter()
+                        .any(|s| s.contains("blocked Jaz input"))
+                );
+            }
+        })
+        .await;
+}
+
 /// A blocking hook cancels a real user turn as `HookDenied` before the sampler runs.
 /// The turn resolves `Cancelled` even though no model server exists, and the context carries the hook name and the user-facing reason.
 #[tokio::test(flavor = "current_thread")]

@@ -11,7 +11,7 @@ use xai_grok_test_support::{MockInferenceServer, ScriptedResponse, SseEvent};
 /// Distinctive fragment of the continue reminder.
 const REMINDER_MARKER: &str = "exceeded the output token limit";
 /// `SessionActor` turn futures overflow the default test thread stack.
-fn block_on_session(f: impl FnOnce() + Send + 'static) {
+pub(super) fn block_on_session(f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(f)
@@ -19,7 +19,7 @@ fn block_on_session(f: impl FnOnce() + Send + 'static) {
         .join()
         .expect("test thread");
 }
-fn current_thread_local<F>(f: F)
+pub(super) fn current_thread_local<F>(f: F)
 where
     F: std::future::Future<Output = ()> + 'static,
 {
@@ -31,7 +31,7 @@ where
 }
 /// SSE stream ending `finish_reason: "length"`.
 /// Its reasoning delta pins that report aggregation spans a synthesized `Reasoning` sibling.
-fn length_sse(text: &str) -> ScriptedResponse {
+pub(super) fn length_sse(text: &str) -> ScriptedResponse {
     ScriptedResponse::sse(vec![
         SseEvent::data(
             serde_json::json!({
@@ -65,11 +65,11 @@ fn length_sse(text: &str) -> ScriptedResponse {
         SseEvent::data("[DONE]".to_string()),
     ])
 }
-fn stop_sse(text: &str) -> ScriptedResponse {
+pub(super) fn stop_sse(text: &str) -> ScriptedResponse {
     ScriptedResponse::sse(chat_completion_script_exact(text, "test"))
 }
 /// Build an actor wired to the mock server on the Chat Completions backend.
-async fn salvage_test_actor(server: &MockInferenceServer) -> Arc<SessionActor> {
+pub(super) async fn salvage_test_actor(server: &MockInferenceServer) -> Arc<SessionActor> {
     salvage_test_actor_with_context(server, 0, 256_000).await
 }
 /// [`salvage_test_actor`] with a seeded token total and context window, for the tests where salvage interacts with compaction.

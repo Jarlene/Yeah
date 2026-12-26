@@ -1,0 +1,20 @@
+[package]
+name = "jillclimb_bigint_storage"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_bigint = { path = "../jillclimb_bigint" }
+jillclimb_gc = { path = "../jillclimb_gc" }
+jillclimb_index_sort = { path = "../jillclimb_index_sort" }
+jillclimb_policy = { path = "../jillclimb_policy" }
+jillclimb_snapshot = { path = "../jillclimb_snapshot" }
+jillclimb_value = { path = "../jillclimb_value" }

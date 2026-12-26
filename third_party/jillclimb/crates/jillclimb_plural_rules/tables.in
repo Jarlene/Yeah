@@ -1,0 +1,2220 @@
+{
+const C0: &Rules = &Rules { clauses: &[
+], categories: &[
+Category::Other,
+]};
+const C1: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C2: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+(1, 1),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C3: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C4: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 0),
+(1, 1),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::F, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C5: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 1),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C6: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 1),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(11, 99),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C7: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C8: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::T, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+(1, 1),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C9: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::T, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::T, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::T, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C10: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::F, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::F, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C11: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(1, 1),
+(2, 2),
+(3, 3),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: true, values: &[
+(4, 4),
+(6, 6),
+(9, 9),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::F, modulus: 10, negated: true, values: &[
+(4, 4),
+(6, 6),
+(9, 9),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const C12: &Rules = &Rules { clauses: &[
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(11, 19),
+]},
+]},
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+Relation {operand: Operand::F, modulus: 100, negated: false, values: &[
+(11, 19),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+Relation {operand: Operand::F, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::F, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: true, values: &[
+(2, 2),
+]},
+Relation {operand: Operand::F, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+]},
+], categories: &[
+Category::Zero,
+Category::One,
+Category::Other,
+]};
+const C13: &Rules = &Rules { clauses: &[
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+(1, 1),
+]},
+Relation {operand: Operand::N, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::Zero,
+Category::One,
+Category::Other,
+]};
+const C14: &Rules = &Rules { clauses: &[
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+], categories: &[
+Category::Zero,
+Category::One,
+Category::Other,
+]};
+const C15: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Other,
+]};
+const C16: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Other,
+]};
+const C17: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 10),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Few,
+Category::Other,
+]};
+const C18: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: true, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(1, 19),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Few,
+Category::Other,
+]};
+const C19: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::F, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::F, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(2, 4),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(12, 14),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::F, modulus: 10, negated: false, values: &[
+(2, 4),
+]},
+Relation {operand: Operand::F, modulus: 100, negated: true, values: &[
+(12, 14),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Few,
+Category::Other,
+]};
+const C20: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 1),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::E, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: MILLION, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::E, modulus: 0, negated: true, values: &[
+(0, 5),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Many,
+Category::Other,
+]};
+const C21: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::E, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: MILLION, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::E, modulus: 0, negated: true, values: &[
+(0, 5),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Many,
+Category::Other,
+]};
+const C22: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::E, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: MILLION, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::E, modulus: 0, negated: true, values: &[
+(0, 5),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Many,
+Category::Other,
+]};
+const C23: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+(11, 11),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+(12, 12),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(3, 10),
+(13, 19),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Other,
+]};
+const C24: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(3, 4),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Other,
+]};
+const C25: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::F, modulus: 100, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::F, modulus: 100, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(3, 4),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::F, modulus: 100, negated: false, values: &[
+(3, 4),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Other,
+]};
+const C26: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(2, 4),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C27: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(2, 4),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(12, 14),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 0, negated: true, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(0, 1),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(5, 9),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(12, 14),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C28: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(2, 4),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(12, 14),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(5, 9),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(11, 14),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C29: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 19),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(2, 9),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 19),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::F, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C30: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(2, 4),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(12, 14),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(5, 9),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(11, 14),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C31: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: true, values: &[
+(2, 2),
+]},
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(2, 9),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 19),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::F, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C32: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 11),
+(71, 71),
+(91, 91),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(2, 2),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(12, 12),
+(72, 72),
+(92, 92),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(3, 4),
+(9, 9),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(10, 19),
+(70, 79),
+(90, 99),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::N, modulus: MILLION, negated: false, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C33: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(3, 10),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(11, 19),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C34: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(3, 6),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(7, 10),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C35: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(0, 0),
+(20, 20),
+(40, 40),
+(60, 60),
+(80, 80),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::V, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C36: &Rules = &Rules { clauses: &[
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(2, 2),
+(22, 22),
+(42, 42),
+(62, 62),
+(82, 82),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 1_000, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::N, modulus: 100_000, negated: false, values: &[
+(1_000, 20_000),
+(40_000, 40_000),
+(60_000, 60_000),
+(80_000, 80_000),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::N, modulus: MILLION, negated: false, values: &[
+(100_000, 100_000),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(3, 3),
+(23, 23),
+(43, 43),
+(63, 63),
+(83, 83),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: true, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(1, 1),
+(21, 21),
+(41, 41),
+(61, 61),
+(81, 81),
+]},
+]},
+], categories: &[
+Category::Zero,
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C37: &Rules = &Rules { clauses: &[
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(3, 10),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(11, 99),
+]},
+]},
+], categories: &[
+Category::Zero,
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const C38: &Rules = &Rules { clauses: &[
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(3, 3),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(6, 6),
+]},
+]},
+], categories: &[
+Category::Zero,
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const O0: &Rules = &Rules { clauses: &[
+], categories: &[
+Category::Other,
+]};
+const O1: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(1, 1),
+(2, 2),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 11),
+(12, 12),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const O2: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(1, 1),
+(3, 3),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const O3: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const O4: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+(5, 5),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const O5: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 4),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Other,
+]};
+const O6: &Rules = &Rules { clauses: &[
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(2, 19),
+]},
+]},
+], categories: &[
+Category::Few,
+Category::Other,
+]};
+const O7: &Rules = &Rules { clauses: &[
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(2, 2),
+(3, 3),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(12, 12),
+(13, 13),
+]},
+]},
+], categories: &[
+Category::Few,
+Category::Other,
+]};
+const O8: &Rules = &Rules { clauses: &[
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(3, 3),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(13, 13),
+]},
+]},
+], categories: &[
+Category::Few,
+Category::Other,
+]};
+const O9: &Rules = &Rules { clauses: &[
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(6, 6),
+(9, 9),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(10, 10),
+]},
+]},
+], categories: &[
+Category::Few,
+Category::Other,
+]};
+const O10: &Rules = &Rules { clauses: &[
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(6, 6),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(9, 9),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(0, 0),
+]},
+Relation {operand: Operand::N, modulus: 0, negated: true, values: &[
+(0, 0),
+]},
+]},
+], categories: &[
+Category::Many,
+Category::Other,
+]};
+const O11: &Rules = &Rules { clauses: &[
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(11, 11),
+(8, 8),
+(80, 80),
+(800, 800),
+]},
+]},
+], categories: &[
+Category::Many,
+Category::Other,
+]};
+const O12: &Rules = &Rules { clauses: &[
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(11, 11),
+(8, 8),
+(80, 89),
+(800, 899),
+]},
+]},
+], categories: &[
+Category::Many,
+Category::Other,
+]};
+const O13: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(2, 20),
+(40, 40),
+(60, 60),
+(80, 80),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Many,
+Category::Other,
+]};
+const O14: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(4, 4),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(14, 14),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Many,
+Category::Other,
+]};
+const O15: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 4),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(1, 4),
+(21, 24),
+(41, 44),
+(61, 64),
+(81, 84),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(5, 5),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 100, negated: false, values: &[
+(5, 5),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Many,
+Category::Other,
+]};
+const O16: &Rules = &Rules { clauses: &[
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(2, 2),
+(3, 3),
+(4, 4),
+(5, 5),
+(6, 6),
+]},
+]},
+], categories: &[
+Category::Zero,
+Category::One,
+Category::Few,
+Category::Other,
+]};
+const O17: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(2, 2),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(12, 12),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(3, 3),
+(4, 4),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(13, 13),
+(14, 14),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Other,
+]};
+const O18: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(2, 2),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(12, 12),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 10, negated: false, values: &[
+(3, 3),
+]},
+Relation {operand: Operand::N, modulus: 100, negated: true, values: &[
+(13, 13),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Other,
+]};
+const O19: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+(3, 3),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(4, 4),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Other,
+]};
+const O20: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+(11, 11),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+(12, 12),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(3, 3),
+(13, 13),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Other,
+]};
+const O21: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+(3, 3),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(4, 4),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Other,
+]};
+const O22: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(1, 1),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(11, 11),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(2, 2),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(12, 12),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(7, 7),
+(8, 8),
+]},
+Relation {operand: Operand::I, modulus: 100, negated: true, values: &[
+(17, 17),
+(18, 18),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Many,
+Category::Other,
+]};
+const O23: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(1, 1),
+(2, 2),
+(5, 5),
+(7, 7),
+(8, 8),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(20, 20),
+(50, 50),
+(70, 70),
+(80, 80),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(3, 3),
+(4, 4),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::I, modulus: 1_000, negated: false, values: &[
+(100, 100),
+(200, 200),
+(300, 300),
+(400, 400),
+(500, 500),
+(600, 600),
+(700, 700),
+(800, 800),
+(900, 900),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::I, modulus: 0, negated: false, values: &[
+(0, 0),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::I, modulus: 10, negated: false, values: &[
+(6, 6),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::I, modulus: 100, negated: false, values: &[
+(40, 40),
+(60, 60),
+(90, 90),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const O24: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+(3, 3),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(4, 4),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(6, 6),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const O25: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+(5, 5),
+(7, 7),
+(8, 8),
+(9, 9),
+(10, 10),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+(3, 3),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(4, 4),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(6, 6),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const O26: &Rules = &Rules { clauses: &[
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+(5, 5),
+(7, 9),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+(3, 3),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(4, 4),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(6, 6),
+]},
+]},
+], categories: &[
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const O27: &Rules = &Rules { clauses: &[
+Clause {category: Category::Zero, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(0, 0),
+(7, 7),
+(8, 8),
+(9, 9),
+]},
+]},
+Clause {category: Category::One, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(1, 1),
+]},
+]},
+Clause {category: Category::Two, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(2, 2),
+]},
+]},
+Clause {category: Category::Few, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(3, 3),
+(4, 4),
+]},
+]},
+Clause {category: Category::Many, tests: &[
+Relation {operand: Operand::N, modulus: 0, negated: false, values: &[
+(5, 5),
+(6, 6),
+]},
+]},
+], categories: &[
+Category::Zero,
+Category::One,
+Category::Two,
+Category::Few,
+Category::Many,
+Category::Other,
+]};
+const R0: &[(Category,Category,Category)] = &[
+(Category::Other, Category::Other, Category::Other),
+];
+const R1: &[(Category,Category,Category)] = &[
+(Category::One, Category::One, Category::One),
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::Other, Category::Other),
+];
+const R2: &[(Category,Category,Category)] = &[
+(Category::One, Category::Other, Category::One),
+(Category::Other, Category::One, Category::Other),
+(Category::Other, Category::Other, Category::Other),
+];
+const R3: &[(Category,Category,Category)] = &[
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Other, Category::Other),
+];
+const R4: &[(Category,Category,Category)] = &[
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::Other),
+(Category::Other, Category::Other, Category::Other),
+];
+const R5: &[(Category,Category,Category)] = &[
+(Category::One, Category::One, Category::One),
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Other, Category::Other),
+];
+const R6: &[(Category,Category,Category)] = &[
+(Category::One, Category::One, Category::One),
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::Other),
+(Category::Other, Category::Other, Category::Other),
+];
+const R7: &[(Category,Category,Category)] = &[
+(Category::One, Category::One, Category::Other),
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Other, Category::Other),
+];
+const R8: &[(Category,Category,Category)] = &[
+(Category::One, Category::One, Category::Other),
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::Other),
+(Category::Other, Category::Other, Category::Other),
+];
+const R9: &[(Category,Category,Category)] = &[
+(Category::Zero, Category::Zero, Category::Other),
+(Category::Zero, Category::One, Category::One),
+(Category::Zero, Category::Other, Category::Other),
+(Category::One, Category::Zero, Category::Other),
+(Category::One, Category::One, Category::One),
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::Zero, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Other, Category::Other),
+];
+const R10: &[(Category,Category,Category)] = &[
+(Category::One, Category::Two, Category::Other),
+(Category::One, Category::Other, Category::Other),
+(Category::Two, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::Other),
+(Category::Other, Category::Two, Category::Other),
+(Category::Other, Category::Other, Category::Other),
+];
+const R11: &[(Category,Category,Category)] = &[
+(Category::One, Category::Few, Category::Few),
+(Category::One, Category::Other, Category::Other),
+(Category::Few, Category::One, Category::Few),
+(Category::Few, Category::Few, Category::Few),
+(Category::Few, Category::Other, Category::Other),
+(Category::Other, Category::Few, Category::Few),
+(Category::Other, Category::Other, Category::Other),
+];
+const R12: &[(Category,Category,Category)] = &[
+(Category::One, Category::One, Category::One),
+(Category::One, Category::Few, Category::Few),
+(Category::One, Category::Other, Category::Other),
+(Category::Few, Category::One, Category::One),
+(Category::Few, Category::Few, Category::Few),
+(Category::Few, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Few, Category::Few),
+(Category::Other, Category::Other, Category::Other),
+];
+const R13: &[(Category,Category,Category)] = &[
+(Category::One, Category::One, Category::One),
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::Other, Category::Other),
+];
+const R14: &[(Category,Category,Category)] = &[
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Other, Category::Other),
+];
+const R15: &[(Category,Category,Category)] = &[
+(Category::One, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::Other),
+(Category::Other, Category::Other, Category::Other),
+];
+const R16: &[(Category,Category,Category)] = &[
+(Category::One, Category::One, Category::Few),
+(Category::One, Category::Two, Category::Two),
+(Category::One, Category::Few, Category::Few),
+(Category::One, Category::Other, Category::Other),
+(Category::Two, Category::One, Category::Few),
+(Category::Two, Category::Two, Category::Two),
+(Category::Two, Category::Few, Category::Few),
+(Category::Two, Category::Other, Category::Other),
+(Category::Few, Category::One, Category::Few),
+(Category::Few, Category::Two, Category::Two),
+(Category::Few, Category::Few, Category::Few),
+(Category::Few, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::Few),
+(Category::Other, Category::Two, Category::Two),
+(Category::Other, Category::Few, Category::Few),
+(Category::Other, Category::Other, Category::Other),
+];
+const R17: &[(Category,Category,Category)] = &[
+(Category::One, Category::Few, Category::Few),
+(Category::One, Category::Many, Category::Many),
+(Category::One, Category::Other, Category::Other),
+(Category::Few, Category::Few, Category::Few),
+(Category::Few, Category::Many, Category::Many),
+(Category::Few, Category::Other, Category::Other),
+(Category::Many, Category::One, Category::One),
+(Category::Many, Category::Few, Category::Few),
+(Category::Many, Category::Many, Category::Many),
+(Category::Many, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Few, Category::Few),
+(Category::Other, Category::Many, Category::Many),
+(Category::Other, Category::Other, Category::Other),
+];
+const R18: &[(Category,Category,Category)] = &[
+(Category::One, Category::One, Category::One),
+(Category::One, Category::Few, Category::Few),
+(Category::One, Category::Many, Category::Many),
+(Category::One, Category::Other, Category::Other),
+(Category::Few, Category::One, Category::One),
+(Category::Few, Category::Few, Category::Few),
+(Category::Few, Category::Many, Category::Many),
+(Category::Few, Category::Other, Category::Other),
+(Category::Many, Category::One, Category::One),
+(Category::Many, Category::Few, Category::Few),
+(Category::Many, Category::Many, Category::Many),
+(Category::Many, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Few, Category::Few),
+(Category::Other, Category::Many, Category::Many),
+(Category::Other, Category::Other, Category::Other),
+];
+const R19: &[(Category,Category,Category)] = &[
+(Category::One, Category::Two, Category::Two),
+(Category::One, Category::Few, Category::Few),
+(Category::One, Category::Many, Category::Many),
+(Category::One, Category::Other, Category::Other),
+(Category::Two, Category::Few, Category::Few),
+(Category::Two, Category::Many, Category::Many),
+(Category::Two, Category::Other, Category::Other),
+(Category::Few, Category::Few, Category::Few),
+(Category::Few, Category::Many, Category::Many),
+(Category::Few, Category::Other, Category::Other),
+(Category::Many, Category::Many, Category::Many),
+(Category::Many, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Two, Category::Two),
+(Category::Other, Category::Few, Category::Few),
+(Category::Other, Category::Many, Category::Many),
+(Category::Other, Category::Other, Category::Other),
+];
+const R20: &[(Category,Category,Category)] = &[
+(Category::Zero, Category::One, Category::One),
+(Category::Zero, Category::Two, Category::Two),
+(Category::Zero, Category::Few, Category::Few),
+(Category::Zero, Category::Many, Category::Many),
+(Category::Zero, Category::Other, Category::Other),
+(Category::One, Category::Two, Category::Two),
+(Category::One, Category::Few, Category::Few),
+(Category::One, Category::Many, Category::Many),
+(Category::One, Category::Other, Category::Other),
+(Category::Two, Category::Few, Category::Few),
+(Category::Two, Category::Many, Category::Many),
+(Category::Two, Category::Other, Category::Other),
+(Category::Few, Category::Many, Category::Many),
+(Category::Few, Category::Other, Category::Other),
+(Category::Many, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::One),
+(Category::Other, Category::Two, Category::Two),
+(Category::Other, Category::Few, Category::Few),
+(Category::Other, Category::Many, Category::Many),
+(Category::Other, Category::Other, Category::Other),
+];
+const R21: &[(Category,Category,Category)] = &[
+(Category::Zero, Category::One, Category::Zero),
+(Category::Zero, Category::Two, Category::Zero),
+(Category::Zero, Category::Few, Category::Few),
+(Category::Zero, Category::Many, Category::Many),
+(Category::Zero, Category::Other, Category::Other),
+(Category::One, Category::Two, Category::Other),
+(Category::One, Category::Few, Category::Few),
+(Category::One, Category::Many, Category::Many),
+(Category::One, Category::Other, Category::Other),
+(Category::Two, Category::Few, Category::Few),
+(Category::Two, Category::Many, Category::Many),
+(Category::Two, Category::Other, Category::Other),
+(Category::Few, Category::Few, Category::Few),
+(Category::Few, Category::Many, Category::Many),
+(Category::Few, Category::Other, Category::Other),
+(Category::Many, Category::Few, Category::Few),
+(Category::Many, Category::Many, Category::Many),
+(Category::Many, Category::Other, Category::Other),
+(Category::Other, Category::One, Category::Other),
+(Category::Other, Category::Two, Category::Other),
+(Category::Other, Category::Few, Category::Few),
+(Category::Other, Category::Many, Category::Many),
+(Category::Other, Category::Other, Category::Other),
+];
+Data { english: Locale(&Language {name: "en", cardinal: C3, ordinal: O18, ranges: R4}), locales: &[
+Locale(&Language {name: "af", cardinal: C7, ordinal: O6, ranges: R4}),
+Locale(&Language {name: "ak", cardinal: C5, ordinal: O0, ranges: R7}),
+Locale(&Language {name: "am", cardinal: C1, ordinal: O0, ranges: R1}),
+Locale(&Language {name: "an", cardinal: C7, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "ar", cardinal: C37, ordinal: O0, ranges: R21}),
+Locale(&Language {name: "ars", cardinal: C37, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "as", cardinal: C1, ordinal: O25, ranges: R1}),
+Locale(&Language {name: "asa", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ast", cardinal: C3, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "az", cardinal: C7, ordinal: O23, ranges: R3}),
+Locale(&Language {name: "bal", cardinal: C7, ordinal: O3, ranges: &[]}),
+Locale(&Language {name: "be", cardinal: C28, ordinal: O7, ranges: R18}),
+Locale(&Language {name: "bem", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "bez", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "bg", cardinal: C7, ordinal: O17, ranges: R4}),
+Locale(&Language {name: "bho", cardinal: C5, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "blo", cardinal: C14, ordinal: O16, ranges: &[]}),
+Locale(&Language {name: "bm", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "bn", cardinal: C1, ordinal: O25, ranges: R1}),
+Locale(&Language {name: "bo", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "br", cardinal: C32, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "brx", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "bs", cardinal: C19, ordinal: O0, ranges: R12}),
+Locale(&Language {name: "ca", cardinal: C21, ordinal: O21, ranges: R15}),
+Locale(&Language {name: "ce", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ceb", cardinal: C11, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "cgg", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "chr", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ckb", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "cs", cardinal: C26, ordinal: O0, ranges: R17}),
+Locale(&Language {name: "csw", cardinal: C5, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "cv", cardinal: C14, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "cy", cardinal: C38, ordinal: O27, ranges: R20}),
+Locale(&Language {name: "da", cardinal: C8, ordinal: O0, ranges: R5}),
+Locale(&Language {name: "de", cardinal: C3, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "doi", cardinal: C1, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "dsb", cardinal: C25, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "dv", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "dz", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ee", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "el", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "en", cardinal: C3, ordinal: O18, ranges: R4}),
+Locale(&Language {name: "eo", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "es", cardinal: C22, ordinal: O2, ranges: R15}),
+Locale(&Language {name: "et", cardinal: C3, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "eu", cardinal: C7, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "fa", cardinal: C1, ordinal: O0, ranges: R7}),
+Locale(&Language {name: "ff", cardinal: C2, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "fi", cardinal: C3, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "fil", cardinal: C11, ordinal: O3, ranges: R5}),
+Locale(&Language {name: "fo", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "fr", cardinal: C20, ordinal: O3, ranges: R13}),
+Locale(&Language {name: "fur", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "fy", cardinal: C3, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ga", cardinal: C34, ordinal: O3, ranges: R19}),
+Locale(&Language {name: "gd", cardinal: C23, ordinal: O20, ranges: &[]}),
+Locale(&Language {name: "gl", cardinal: C21, ordinal: O0, ranges: R14}),
+Locale(&Language {name: "gsw", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "gu", cardinal: C1, ordinal: O24, ranges: R1}),
+Locale(&Language {name: "guw", cardinal: C5, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "gv", cardinal: C35, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ha", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "haw", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "he", cardinal: C15, ordinal: O0, ranges: R10}),
+Locale(&Language {name: "hi", cardinal: C1, ordinal: O24, ranges: R1}),
+Locale(&Language {name: "hnj", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "hr", cardinal: C19, ordinal: O0, ranges: R12}),
+Locale(&Language {name: "hsb", cardinal: C25, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "hu", cardinal: C7, ordinal: O4, ranges: R3}),
+Locale(&Language {name: "hy", cardinal: C2, ordinal: O3, ranges: R1}),
+Locale(&Language {name: "ia", cardinal: C3, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "id", cardinal: C0, ordinal: O0, ranges: R0}),
+Locale(&Language {name: "ie", cardinal: C3, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ig", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ii", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "io", cardinal: C3, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "is", cardinal: C9, ordinal: O0, ranges: R5}),
+Locale(&Language {name: "it", cardinal: C21, ordinal: O11, ranges: R14}),
+Locale(&Language {name: "iu", cardinal: C16, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ja", cardinal: C0, ordinal: O0, ranges: R0}),
+Locale(&Language {name: "jbo", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "jgo", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "jmc", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "jv", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ka", cardinal: C7, ordinal: O13, ranges: R2}),
+Locale(&Language {name: "kab", cardinal: C2, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "kaj", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "kcg", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "kde", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "kea", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "kk", cardinal: C7, ordinal: O10, ranges: R3}),
+Locale(&Language {name: "kkj", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "kl", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "km", cardinal: C0, ordinal: O0, ranges: R0}),
+Locale(&Language {name: "kn", cardinal: C1, ordinal: O0, ranges: R1}),
+Locale(&Language {name: "ko", cardinal: C0, ordinal: O0, ranges: R0}),
+Locale(&Language {name: "kok", cardinal: C1, ordinal: O19, ranges: &[]}),
+Locale(&Language {name: "kok-Latn", cardinal: C1, ordinal: O19, ranges: &[]}),
+Locale(&Language {name: "ks", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ksb", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ksh", cardinal: C14, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ku", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "kw", cardinal: C36, ordinal: O15, ranges: &[]}),
+Locale(&Language {name: "ky", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "lag", cardinal: C13, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "lb", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "lg", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "lij", cardinal: C3, ordinal: O12, ranges: R3}),
+Locale(&Language {name: "lkt", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "lld", cardinal: C21, ordinal: O11, ranges: &[]}),
+Locale(&Language {name: "ln", cardinal: C5, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "lo", cardinal: C0, ordinal: O3, ranges: R0}),
+Locale(&Language {name: "lt", cardinal: C29, ordinal: O0, ranges: R18}),
+Locale(&Language {name: "lv", cardinal: C12, ordinal: O0, ranges: R9}),
+Locale(&Language {name: "mas", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "mg", cardinal: C5, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "mgo", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "mk", cardinal: C10, ordinal: O22, ranges: R8}),
+Locale(&Language {name: "ml", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "mn", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "mr", cardinal: C7, ordinal: O19, ranges: R1}),
+Locale(&Language {name: "ms", cardinal: C0, ordinal: O3, ranges: R0}),
+Locale(&Language {name: "mt", cardinal: C33, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "my", cardinal: C0, ordinal: O0, ranges: R0}),
+Locale(&Language {name: "nah", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "naq", cardinal: C16, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "nb", cardinal: C7, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "nd", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ne", cardinal: C7, ordinal: O5, ranges: R3}),
+Locale(&Language {name: "nl", cardinal: C3, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "nn", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "nnh", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "no", cardinal: C7, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "nqo", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "nr", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "nso", cardinal: C5, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ny", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "nyn", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "om", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "or", cardinal: C7, ordinal: O26, ranges: R7}),
+Locale(&Language {name: "os", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "osa", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "pa", cardinal: C5, ordinal: O0, ranges: R5}),
+Locale(&Language {name: "pap", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "pcm", cardinal: C1, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "pl", cardinal: C27, ordinal: O0, ranges: R17}),
+Locale(&Language {name: "prg", cardinal: C12, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ps", cardinal: C7, ordinal: O0, ranges: R1}),
+Locale(&Language {name: "pt", cardinal: C20, ordinal: O0, ranges: R13}),
+Locale(&Language {name: "pt-PT", cardinal: C21, ordinal: O0, ranges: R13}),
+Locale(&Language {name: "rm", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ro", cardinal: C18, ordinal: O3, ranges: R11}),
+Locale(&Language {name: "rof", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ru", cardinal: C30, ordinal: O0, ranges: R18}),
+Locale(&Language {name: "rwk", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "sah", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "saq", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "sat", cardinal: C16, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "sc", cardinal: C3, ordinal: O11, ranges: R3}),
+Locale(&Language {name: "scn", cardinal: C21, ordinal: O12, ranges: R14}),
+Locale(&Language {name: "sd", cardinal: C7, ordinal: O0, ranges: R7}),
+Locale(&Language {name: "sdh", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "se", cardinal: C16, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "seh", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ses", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "sg", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "sgs", cardinal: C31, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "shi", cardinal: C17, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "si", cardinal: C4, ordinal: O0, ranges: R6}),
+Locale(&Language {name: "sk", cardinal: C26, ordinal: O0, ranges: R17}),
+Locale(&Language {name: "sl", cardinal: C24, ordinal: O0, ranges: R16}),
+Locale(&Language {name: "sma", cardinal: C16, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "smi", cardinal: C16, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "smj", cardinal: C16, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "smn", cardinal: C16, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "sms", cardinal: C16, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "sn", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "so", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "sq", cardinal: C7, ordinal: O14, ranges: R3}),
+Locale(&Language {name: "sr", cardinal: C19, ordinal: O0, ranges: R12}),
+Locale(&Language {name: "ss", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ssy", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "st", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "su", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "sv", cardinal: C3, ordinal: O1, ranges: R4}),
+Locale(&Language {name: "sw", cardinal: C3, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "syr", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ta", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "te", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "teo", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "tg", cardinal: C1, ordinal: O0, ranges: R7}),
+Locale(&Language {name: "th", cardinal: C0, ordinal: O0, ranges: R0}),
+Locale(&Language {name: "ti", cardinal: C5, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "tig", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "tk", cardinal: C7, ordinal: O9, ranges: R3}),
+Locale(&Language {name: "tn", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "to", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "tpi", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "tr", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "ts", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "tzm", cardinal: C6, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "ug", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "uk", cardinal: C30, ordinal: O8, ranges: R18}),
+Locale(&Language {name: "ur", cardinal: C3, ordinal: O0, ranges: R4}),
+Locale(&Language {name: "uz", cardinal: C7, ordinal: O0, ranges: R3}),
+Locale(&Language {name: "ve", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "vec", cardinal: C21, ordinal: O11, ranges: &[]}),
+Locale(&Language {name: "vi", cardinal: C1, ordinal: O3, ranges: R4}),
+Locale(&Language {name: "vo", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "vun", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "wa", cardinal: C5, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "wae", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "wo", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "xh", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "xog", cardinal: C7, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "yi", cardinal: C3, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "yo", cardinal: C0, ordinal: O0, ranges: &[]}),
+Locale(&Language {name: "yue", cardinal: C0, ordinal: O0, ranges: R0}),
+Locale(&Language {name: "zh", cardinal: C0, ordinal: O0, ranges: R0}),
+Locale(&Language {name: "zu", cardinal: C1, ordinal: O0, ranges: R1}),
+]} }

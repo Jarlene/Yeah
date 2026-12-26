@@ -39,6 +39,11 @@ use xai_tool_types::{SubagentCompletedOutput, SubagentIsolationMode, TaskToolInp
 
 pub const TASK_TOOL_NAME: &str = "task";
 
+/// The host consumes the final report directly. Never transfer this call to
+/// the background or enqueue a second completion in the parent conversation.
+/// Only a trusted caller can insert this extension into a ToolCallContext.
+pub struct AwaitTaskCompletion;
+
 /// Default max nesting depth when [`MaxSubagentDepth`] is not injected.
 pub const MAX_SUBAGENT_DEPTH: u32 = 1;
 
@@ -359,6 +364,12 @@ impl xai_tool_runtime::Tool for TaskTool {
         let tool_cancellation = ctx
             .get::<xai_tool_runtime::Cancellation>()
             .map(|cancellation| cancellation.0.clone());
+        let await_to_completion = ctx.get::<AwaitTaskCompletion>().is_some();
+        if await_to_completion && input.run_in_background {
+            return Err(xai_tool_runtime::ToolError::invalid_arguments(
+                "This caller requires a foreground task",
+            ));
+        }
 
         // 1. Depth check
         let (
@@ -589,8 +600,14 @@ impl xai_tool_runtime::Tool for TaskTool {
             subagent_id = %id,
         );
         spawn_root_span.follows_from(tracing::Span::current().id());
-        let child_cancellation = tokio_util::sync::CancellationToken::new();
-        let cancellation_forwarder = (!input.run_in_background)
+        let child_cancellation = tool_cancellation
+            .as_ref()
+            .filter(|_| await_to_completion)
+            .map(|token| token.child_token())
+            .unwrap_or_default();
+        // A JS cell may time out or be dropped without a tool cancellation event.
+        let cancel_on_drop = await_to_completion.then(|| child_cancellation.clone().drop_guard());
+        let cancellation_forwarder = (!input.run_in_background && !await_to_completion)
             .then(|| {
                 tool_cancellation.map(|tool_cancellation| {
                     let child_cancellation = child_cancellation.clone();
@@ -633,9 +650,8 @@ impl xai_tool_runtime::Tool for TaskTool {
                 loop_task_id: None,
             },
             run_in_background: input.run_in_background,
-            // Model-spawned subagents must still appear in the idle reminder.
-            surface_completion: true,
-            await_to_completion: false,
+            surface_completion: !await_to_completion,
+            await_to_completion,
             fork_context: false,
             owner: SubagentOwner::Task,
             cancel_token: child_cancellation,
@@ -718,6 +734,15 @@ impl xai_tool_runtime::Tool for TaskTool {
             forwarder.abort();
         }
         let result = result?;
+        if let Some(guard) = cancel_on_drop {
+            if result.backgrounded {
+                return Err(xai_tool_runtime::ToolError::custom(
+                    "backgrounded_task",
+                    "The subagent did not return a final report",
+                ));
+            }
+            guard.disarm();
+        }
 
         // 5b. The await budget expired and the coordinator auto-backgrounded the
         // still-running child — return a task_id to poll, like the background
@@ -1098,6 +1123,8 @@ mod tests {
         let handle = tokio::spawn(async move {
             let request = unwrap_spawn(rx.recv().await.unwrap());
             assert_eq!(request.subagent_type, "explore");
+            assert!(!request.await_to_completion);
+            assert!(request.surface_completion);
             assert_eq!(request.parent_session_id, "parent-session");
             assert_eq!(request.parent_prompt_id.as_deref(), Some("prompt-123"));
             request
@@ -1354,6 +1381,24 @@ mod tests {
         resources.insert(CurrentPromptIdResource("prompt-123".to_string()));
         resources.insert(TaskModelValidator::new(|_| None));
         resources
+    }
+
+    #[tokio::test]
+    async fn caller_owned_task_waits_without_reminders_and_cancels_on_drop() {
+        let (backend, mut events) = make_backend();
+        let mut ctx = test_ctx(resources_for_task(backend).into_shared());
+        ctx.insert(AwaitTaskCompletion);
+        let running = tokio::spawn(async move {
+            xai_tool_runtime::Tool::run(&TaskTool, ctx, task_input("general-purpose", false)).await
+        });
+        let spawn = unwrap_spawn(events.recv().await.unwrap());
+        assert!(spawn.await_to_completion);
+        assert!(!spawn.run_in_background);
+        assert!(!spawn.surface_completion);
+        assert!(!spawn.cancel_token.is_cancelled());
+        running.abort();
+        assert!(running.await.unwrap_err().is_cancelled());
+        assert!(spawn.cancel_token.is_cancelled());
     }
 
     /// Seed `chat_history.jsonl` so leftover-parent detection can fire.

@@ -7,6 +7,25 @@ use xai_grok_login::backend::{ActiveAuthBackend, AuthBackend};
 use xai_grok_telemetry::region;
 use xai_grok_telemetry::region::Parent;
 
+/// JS replies belong to the requesting realm. Only chat owns a stream
+/// drainer and can commit deltas or trigger main-history recovery.
+#[derive(Clone)]
+pub(super) enum AgentExecutionMode {
+    Chat,
+    Jaz {
+        request_id: xai_grok_sampler::RequestId,
+        root: bool,
+    },
+}
+
+type SampleResult = Result<
+    (
+        Box<ConversationResponse>,
+        Box<xai_grok_sampler::InferenceLatencyStats>,
+    ),
+    Box<xai_grok_sampler::SamplingErrorInfo>,
+>;
+
 const CLASSIFIER_REQUEST_TOKEN_RESERVE: u64 = 16_384;
 
 fn classifier_request_fits_context(input_tokens: u64, context_window: u64) -> bool {
@@ -1721,31 +1740,42 @@ impl SessionActor {
         mid_salvage_continuation: bool,
         park: TurnParkState,
     ) -> Result<SamplerTurnOutcome, acp::Error> {
-        // Per-turn auth refresh + sampler config push. Mirrors
-        // `prepare_chat_completion(false)` from the legacy path.
+        match self
+            .sample_agent_step(request, budget, park, AgentExecutionMode::Chat)
+            .await
+        {
+            Ok((response, metrics)) => Ok(SamplerTurnOutcome::Response(response, metrics)),
+            Err(info) => {
+                self.recover_from_sampling_failure(
+                    *info,
+                    budget,
+                    transient,
+                    mid_salvage_continuation,
+                    park,
+                )
+                .await
+            }
+        }
+    }
+
+    pub(super) async fn sample_agent_step(
+        &self,
+        request: ConversationRequest,
+        budget: &mut RateLimitWaitBudget,
+        park: TurnParkState,
+        mode: AgentExecutionMode,
+    ) -> SampleResult {
         if !park.is_parked() {
             self.prepare_sampler_for_turn().await;
         }
-
         if !budget.can_wait() {
-            // Nothing will send this request a second time, so move it into the sampler instead of deep-cloning the whole message history on every main-session turn
-            return match self.submit_turn_request(request).await {
-                Ok(outcome) => Ok(outcome),
-                Err(info) => {
-                    self.recover_from_sampling_failure(
-                        info,
-                        budget,
-                        transient,
-                        mid_salvage_continuation,
-                        park,
-                    )
-                    .await
-                }
-            };
+            return self.submit_turn_request(request, mode).await;
         }
-
         loop {
-            match self.submit_turn_request(request.clone()).await {
+            match self
+                .submit_turn_request(request.clone(), mode.clone())
+                .await
+            {
                 Ok(outcome) => {
                     budget.record_submission_accepted();
                     return Ok(outcome);
@@ -1754,15 +1784,7 @@ impl SessionActor {
                     let decision = budget.decide(&info);
                     let RateLimitWaitDecision::Wait { attempt, backoff } = decision else {
                         self.log_rate_limit_budget_spent(decision, &info);
-                        return self
-                            .recover_from_sampling_failure(
-                                info,
-                                budget,
-                                transient,
-                                mid_salvage_continuation,
-                                park,
-                            )
-                            .await;
+                        return Err(info);
                     };
                     self.notify_rate_limit_wait(attempt, budget, backoff).await;
                     // Esc cancels a turn by aborting its task, so this await point is itself the cancellation point; no select needed
@@ -1779,13 +1801,17 @@ impl SessionActor {
     }
 
     async fn submit_turn_request(
-        self: &Arc<Self>,
+        &self,
         mut request: ConversationRequest,
-    ) -> Result<SamplerTurnOutcome, xai_grok_sampler::SamplingErrorInfo> {
-        let request_id = xai_grok_sampler::RequestId::random();
+        mode: AgentExecutionMode,
+    ) -> SampleResult {
+        let request_id = match &mode {
+            AgentExecutionMode::Chat => xai_grok_sampler::RequestId::random(),
+            AgentExecutionMode::Jaz { request_id, .. } => request_id.clone(),
+        };
         self.turn_phases.record_sampling_request();
         let _sampling_phase = self.turn_phases.begin_sampling();
-        let stream_drained_rx = {
+        let stream_drained_rx = matches!(mode, AgentExecutionMode::Chat).then(|| {
             let (tx, rx) = tokio::sync::oneshot::channel();
             self.turn_stream_drained.lock().insert(
                 request_id.clone(),
@@ -1795,12 +1821,16 @@ impl SessionActor {
                 },
             );
             rx
-        };
+        });
 
         let request_id_str = request_id.as_str().to_string();
         let collected = {
             let gate_span = region!("turn.sampling_gate", Parent::Inherit);
-            let _permit = acquire_subagent_sampling_permit(&self.sampling_gate).await;
+            let gate = match mode {
+                AgentExecutionMode::Jaz { root: false, .. } => &self.jaz.child_sampling_gate,
+                _ => &self.sampling_gate,
+            };
+            let _permit = acquire_subagent_sampling_permit(gate).await;
             gate_span.close();
             let sampling_span = region!("turn.sampling", Parent::Inherit);
             // The sampler task has no tracing ancestor; this parents its HTTP span under the region
@@ -1809,6 +1839,12 @@ impl SessionActor {
             self.sampler_handle
                 .submit_and_collect_with_metadata(request_id.clone(), request)
                 .await
+        };
+        let Some(stream_drained_rx) = stream_drained_rx else {
+            return collected
+                .result
+                .map(|(response, metrics)| (Box::new(response), Box::new(metrics)))
+                .map_err(|error| Box::new(xai_grok_sampler::SamplingErrorInfo::from(&error)));
         };
         let terminal_event_queued = collected.terminal_event_queued;
         let recovery_attempts = collected.doom_loop_recovery_attempts;
@@ -1855,10 +1891,10 @@ impl SessionActor {
                         .await
                         == StreamDrainOutcome::Revoked
                     {
-                        return Err(revoked_sampling_info());
+                        return Err(Box::new(revoked_sampling_info()));
                     }
                 } else if !self.turn_stream_drained.lock().contains_key(&request_id) {
-                    return Err(revoked_sampling_info());
+                    return Err(Box::new(revoked_sampling_info()));
                 }
 
                 // The awaited result is authoritative for successful-request accounting once the request survives the turn boundary
@@ -1894,10 +1930,7 @@ impl SessionActor {
                 if !terminal_event_queued {
                     self.turn_stream_drained.lock().remove(&request_id);
                 }
-                Ok(SamplerTurnOutcome::Response(
-                    Box::new(response),
-                    Box::new(metrics),
-                ))
+                Ok((Box::new(response), Box::new(metrics)))
             }
             Err(rich_err) => {
                 // Detector labels are already merged from the awaited result.
@@ -1920,7 +1953,7 @@ impl SessionActor {
                 } else {
                     StreamDrainOutcome::Revoked
                 };
-                Err(error_after_stream_drain(outcome, original))
+                Err(Box::new(error_after_stream_drain(outcome, original)))
             }
         }
     }
@@ -2219,11 +2252,23 @@ impl SessionActor {
         api_duration_ms: Option<u64>,
     ) {
         if let Some(ref u) = response.usage {
-            self.tool_context
-                .record_task_model_output(u64::from(u.completion_tokens));
             self.chat_state_handle
                 .record_token_usage(u64::from(u.total_tokens));
             self.chat_state_handle.record_last_turn_usage(u.clone());
+        }
+        self.record_sampler_call_usage(response, api_duration_ms);
+    }
+
+    /// Account for the model call without replacing the main chat's context
+    /// estimate or last response when the request used a separate history.
+    pub(super) fn record_sampler_call_usage(
+        &self,
+        response: &ConversationResponse,
+        api_duration_ms: Option<u64>,
+    ) {
+        if let Some(ref u) = response.usage {
+            self.tool_context
+                .record_task_model_output(u64::from(u.completion_tokens));
             self.chat_state_handle.record_model_call_usage(
                 response.assistant().and_then(|a| a.model_id.clone()),
                 u.clone(),
@@ -2301,7 +2346,7 @@ fn prefer_non_empty<T>(
 /// Acquire the turn-sampling permit for this session, or `None` when the gate is `None` (ungated).
 /// A subagent's excess turns queue on `acquire_owned`; the permit releases on drop.
 /// The semaphore is never closed, so `.ok()` fails open to ungated for this turn.
-async fn acquire_subagent_sampling_permit(
+pub(super) async fn acquire_subagent_sampling_permit(
     gate: &Option<Arc<tokio::sync::Semaphore>>,
 ) -> Option<tokio::sync::OwnedSemaphorePermit> {
     let semaphore = gate.as_ref()?;

@@ -1,21 +1,18 @@
-//! Jaz's model, code, and observation loop with an Evcxr Rust REPL.
-
-mod eval;
-mod isolation;
+//! A JavaScript agent loop for persistent consoles and independent SDK calls.
+mod bridge;
+mod cell;
+mod rlm;
 mod runtime;
-mod rust_toolchain;
-mod value_bindings;
-mod worker;
+mod sdk;
+use runtime::run_sdk;
+pub use runtime::{Session, Turn, invoke_with_driver, invoke_with_host, validate_data_name};
+pub use sdk::*;
+pub const MAX_PARALLEL_INVOKES: usize = 4;
 
-pub use worker::entry as repl_worker_entry;
-
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -61,11 +58,22 @@ pub enum Event {
     ModelOutputTruncated {
         depth: usize,
     },
+    /// No tool arguments or tool results are included in audit metadata.
+    ToolCall {
+        depth: usize,
+        cell_id: usize,
+        call_id: usize,
+        name: String,
+        /// None while awaiting the host, Some(false) on rejection or error.
+        succeeded: Option<bool>,
+    },
     CodeStarted {
+        cell_id: usize,
         depth: usize,
         source: String,
     },
     CodeFinished {
+        cell_id: usize,
         depth: usize,
         evaluation: Option<Evaluation>,
         error: Option<String>,
@@ -88,6 +96,24 @@ pub trait Host: Send + Sync + 'static {
 
     async fn complete_cell(&self, messages: &[Message]) -> Result<ModelReply, String> {
         self.complete(messages).await.map(ModelReply::Code)
+    }
+
+    async fn complete_cell_at_depth(
+        &self,
+        messages: &[Message],
+        _depth: usize,
+    ) -> Result<ModelReply, String> {
+        self.complete_cell(messages).await
+    }
+
+    fn validate_return(&self, _value: &Value, _depth: usize) -> Result<(), String> {
+        Ok(())
+    }
+    fn reserve_model(&self, _depth: usize) -> Result<(), Error> {
+        Ok(())
+    }
+    fn reserve_tool(&self, _depth: usize) -> Result<(), Error> {
+        Ok(())
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
@@ -114,9 +140,9 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            model_calls: 24,
-            iterations: 12,
-            depth: 3,
+            model_calls: 128,
+            iterations: 12048,
+            depth: 8,
             tool_calls: 24,
             timeout: Duration::from_secs(3600),
         }
@@ -164,7 +190,7 @@ impl ValueType {
     }
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Error {
     #[error("Jaz run cancelled")]
     Cancelled,
@@ -187,146 +213,3 @@ pub enum Error {
     #[error("Jaz worker ended unexpectedly: {0}")]
     Worker(String),
 }
-
-#[derive(Default)]
-struct State {
-    repl: Option<Box<dyn runtime::Evaluator>>,
-    history: VecDeque<Message>,
-    restart_pending: bool,
-}
-
-/// Reusable conversation and namespace for one Grok Jaz session.
-pub struct Session {
-    state: State,
-    last_result: Option<Value>,
-    limits: Limits,
-    start_repl: runtime::ReplFactory,
-}
-
-impl Default for Session {
-    fn default() -> Self {
-        Self {
-            state: State::default(),
-            last_result: None,
-            limits: Limits::default(),
-            start_repl: runtime::start_repl,
-        }
-    }
-}
-
-impl Session {
-    pub fn with_limits(limits: Limits) -> Self {
-        Self {
-            limits,
-            ..Self::default()
-        }
-    }
-
-    pub fn variables(&self) -> &BTreeMap<String, Value> {
-        self.state.variables()
-    }
-
-    /// The last successful prompt result, also available as `jaz_last` in
-    /// the Rust REPL after a successful console capture.
-    pub fn last_result(&self) -> Option<&Value> {
-        self.last_result.as_ref()
-    }
-
-    pub fn clear_history(&mut self) {
-        self.state.history.clear();
-    }
-
-    pub fn clear(&mut self) {
-        self.state = State::default();
-        self.last_result = None;
-    }
-
-    pub async fn prompt(
-        &mut self,
-        task: &str,
-        host: Arc<dyn Host>,
-        cancel: CancellationToken,
-    ) -> Result<Value, Error> {
-        self.prompt_typed(task, ValueType::Any, host, cancel).await
-    }
-
-    pub async fn prompt_typed(
-        &mut self,
-        task: &str,
-        expected: ValueType,
-        host: Arc<dyn Host>,
-        cancel: CancellationToken,
-    ) -> Result<Value, Error> {
-        if task.len() > runtime::MAX_CELL_BYTES {
-            return Err(Error::Limit("prompt size"));
-        }
-        let result = runtime::Runner::new(host, cancel, self.limits, self.start_repl)
-            .prompt(&mut self.state, task, expected, 0, None)
-            .await?;
-        self.last_result = Some(result.clone());
-        Ok(result)
-    }
-
-    /// Run a console prompt and copy the successful result back into the
-    /// Rust namespace. An optional name offers a persistent named capture.
-    pub async fn prompt_capture(
-        &mut self,
-        task: &str,
-        expected: ValueType,
-        name: Option<&str>,
-        host: Arc<dyn Host>,
-        cancel: CancellationToken,
-    ) -> Result<Value, Error> {
-        if task.len() > runtime::MAX_CELL_BYTES {
-            return Err(Error::Limit("prompt size"));
-        }
-        if let Some(name) = name {
-            value_bindings::validate_name(name)?;
-        }
-        let runner = runtime::Runner::new(host, cancel, self.limits, self.start_repl);
-        let result = runner
-            .prompt(&mut self.state, task, expected, 0, None)
-            .await?;
-        let source = value_bindings::capture_source(&result, expected, name);
-        runner.eval_binding(&mut self.state, &source).await?;
-        self.last_result = Some(result.clone());
-        Ok(result)
-    }
-
-    /// Bind host-supplied JSON as typed Rust data without creating a turn
-    /// or replacing the latest prompt result.
-    pub async fn bind_data(
-        &mut self,
-        name: &str,
-        value: &Value,
-        host: Arc<dyn Host>,
-        cancel: CancellationToken,
-    ) -> Result<(), Error> {
-        value_bindings::validate_data_name(name)?;
-        runtime::check_value_size(value)?;
-        let source = value_bindings::data_source(value, name);
-        if source.len() > runtime::MAX_CELL_BYTES {
-            return Err(Error::Limit("data binding size"));
-        }
-        runtime::Runner::new(host, cancel, self.limits, self.start_repl)
-            .eval_binding(&mut self.state, &source)
-            .await
-    }
-
-    pub async fn eval(
-        &mut self,
-        source: &str,
-        host: Arc<dyn Host>,
-        cancel: CancellationToken,
-    ) -> Result<Evaluation, Error> {
-        if source.len() > runtime::MAX_CELL_BYTES {
-            return Err(Error::Limit("code cell size"));
-        }
-        runtime::Runner::new(host, cancel, self.limits, self.start_repl)
-            .eval_user(&mut self.state, source)
-            .await
-    }
-}
-
-#[cfg(test)]
-mod tests;

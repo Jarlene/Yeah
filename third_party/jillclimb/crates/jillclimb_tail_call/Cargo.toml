@@ -1,0 +1,18 @@
+[package]
+name = "jillclimb_tail_call"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_bytecode = { path = "../jillclimb_bytecode" }
+jillclimb_cursor = { path = "../jillclimb_cursor" }
+jillclimb_handler = { path = "../jillclimb_handler" }
+jillclimb_policy = { path = "../jillclimb_policy" }

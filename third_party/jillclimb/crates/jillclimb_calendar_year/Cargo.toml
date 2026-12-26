@@ -1,0 +1,16 @@
+[package]
+name = "jillclimb_calendar_year"
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+path = "lib.rs"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+jillclimb_gregorian = { path = "../jillclimb_gregorian" }
+jillclimb_lunar = { path = "../jillclimb_lunar" }

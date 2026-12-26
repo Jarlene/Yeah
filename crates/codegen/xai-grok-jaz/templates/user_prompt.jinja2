@@ -1,0 +1,7 @@
+{% extends "jaz/user_prompt_v1.0.jinja2" %}
+{# The unversioned name is an alias for the current default version. A versioned file is frozen
+   once shipped: a published result is only reproducible under the exact text that produced it.
+   A wording change goes in a new versioned file, and moving this alias to it is a separate,
+   deliberate change of the default (tests/test_prompt_snapshots.py goes red when it moves).
+   `extends` rather than `include`: the parent has no blocks, so it renders in full with the
+   caller's context, and nothing in this file (this comment included) is rendered. #}
