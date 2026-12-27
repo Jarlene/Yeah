@@ -56,6 +56,7 @@ mod child_runtime;
 mod handle_request;
 mod prompt_turn_receipt;
 mod prompt_turn_result;
+mod residency;
 mod resume_window;
 pub(crate) use child_runtime::{
     ShellChildRuntime, UNPROMOTED_SESSION_THREAD_EXIT_TIMEOUT, UnpromotedResourceFate,
@@ -1792,7 +1793,7 @@ async fn await_subagent_turn_or_cancellation(
 async fn signals_snapshot_counts(child_handle: &SessionHandle) -> Option<(u32, u32)> {
     handle_request::child_actor_query(
         "signals_snapshot",
-        child_handle.signals_handle.snapshot(),
+        child_handle.signals_handle.subagent_progress(),
         None,
     )
     .await
@@ -2025,16 +2026,16 @@ pub(crate) fn spawn_progress_publisher(
                 _ = cancel_token.cancelled() => break,
                 _ = interval.tick() => {}
             }
-            let signals = match signals_handle.snapshot().await {
+            let signals = match signals_handle.subagent_progress().await {
                 Some(s) => s,
                 None => break,
             };
             let sig: ProgressSignature = (
                 signals.turn_count,
                 signals.tool_call_count,
-                signals.context_window_usage,
+                signals.context_usage_pct,
                 signals.error_count,
-                signals.context_tokens_used,
+                signals.tokens_used,
             );
             let heartbeat_due = last_emit_at.elapsed() >= heartbeat_max;
             if !progress_tick_should_emit(last_signature, sig, heartbeat_due) {
@@ -2051,9 +2052,9 @@ pub(crate) fn spawn_progress_publisher(
                 duration_ms,
                 turn_count: signals.turn_count,
                 tool_call_count: signals.tool_call_count,
-                tokens_used: signals.context_tokens_used,
+                tokens_used: signals.tokens_used,
                 context_window_tokens: signals.context_window_tokens,
-                context_usage_pct: signals.context_window_usage,
+                context_usage_pct: signals.context_usage_pct,
                 tools_used: signals.tools_used,
                 error_count: signals.error_count,
             };

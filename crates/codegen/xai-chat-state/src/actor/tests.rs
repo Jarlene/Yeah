@@ -624,6 +624,46 @@ async fn prompt_usage_ledger_via_handle_resets_and_clears() {
 }
 
 #[tokio::test]
+async fn wake_bills_only_the_current_attempt_and_preserves_session_history() {
+    let h = TestHarness::new();
+    h.handle.push_user_message(ConversationItem::user("hello"));
+    h.handle.record_token_usage(123);
+    let usage = xai_grok_sampling_types::TokenUsage {
+        prompt_tokens: 10,
+        completion_tokens: 3,
+        ..Default::default()
+    };
+    h.handle
+        .record_model_call_usage(Some("a".into()), usage.clone(), None, Some(9));
+    let first = h.handle.try_get_subagent_usage().await.unwrap();
+    assert_eq!(first.totals.total_tokens(), 13);
+    assert!(h.handle.reset_subagent_usage().await);
+    assert_eq!(h.handle.get_conversation_len().await, 1);
+    assert_eq!(h.handle.get_total_tokens().await, 123);
+    h.handle
+        .record_model_call_usage(Some("a".into()), usage, None, Some(11));
+    assert!(
+        h.handle
+            .record_subagent_usage(vec![("nested".into(), first.totals)], false, false)
+            .await
+    );
+    assert!(h.handle.mark_usage_incomplete(false, true).await);
+    let second = h.handle.try_get_subagent_usage().await.unwrap();
+    assert_eq!(second.by_model["a"].model_calls, 1);
+    assert_eq!(second.totals.total_tokens(), 26);
+    assert_eq!(second.totals.cost_usd_ticks, Some(20));
+    assert!(second.incomplete);
+    assert!(h.handle.reset_subagent_usage().await);
+    assert_eq!(
+        h.handle.try_get_subagent_usage().await.unwrap(),
+        crate::UsageLedger::default()
+    );
+    let session = h.handle.try_get_session_usage().await.unwrap();
+    assert_eq!(session.totals.total_tokens(), 39);
+    assert!(session.incomplete);
+}
+
+#[tokio::test]
 async fn estimated_tokens_tracks_tool_result_delta() {
     let h = TestHarness::new();
     h.handle.record_token_usage(100_000);

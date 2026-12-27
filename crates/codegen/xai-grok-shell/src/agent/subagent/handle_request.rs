@@ -249,10 +249,14 @@ pub(super) async fn reparent_surviving_child_tasks(
 }
 const INITIAL_PROMPT_ADMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const CHILD_COMPLETION_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-#[cfg(not(test))]
-const WAKE_START_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-#[cfg(test)]
-const WAKE_START_FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(100);
+fn wake_flush_timeout(hold_ack: bool) -> std::time::Duration {
+    // Only the fault-injection harness deliberately withholds an acknowledgement.
+    if hold_ack {
+        std::time::Duration::from_millis(100)
+    } else {
+        std::time::Duration::from_secs(5)
+    }
+}
 #[derive(Clone)]
 enum WakePersistenceContext {
     Ordinary,
@@ -294,7 +298,7 @@ impl WakePersistenceContext {
                 response_rx.await
             }
         };
-        if tokio::time::timeout(WAKE_START_FLUSH_TIMEOUT, response)
+        if tokio::time::timeout(wake_flush_timeout(hold_ack), response)
             .await
             .is_err()
         {
@@ -360,6 +364,7 @@ pub(crate) async fn run_shell_child(
     mut completion_data: ShellCompletionData,
     gateway: GatewaySender,
     mut spawn_root: Option<tracing::Span>,
+    idle: super::residency::IdleSessions,
 ) -> ChildRunOutput<ShellCompletionData> {
     if let Some(tp) = run.request.spawn_root.traceparent() {
         xai_grok_otel::link_current_span_to_meta(&serde_json::json!({ "traceparent": tp }));
@@ -1118,21 +1123,6 @@ pub(crate) async fn run_shell_child(
             completion_data,
         );
     }
-    let sampling_client = match crate::sampling::Client::new(effective_sampling_config.clone()) {
-        Ok(c) => c,
-        Err(e) => {
-            let msg = format!("Sampling client error: {e}");
-            return setup_failure_output(
-                &msg,
-                &request,
-                &child_session_id,
-                &subagent_meta_dir,
-                &early_gcs_ctx,
-                start_artifacts.terminal_persistence_allowed(),
-                completion_data,
-            );
-        }
-    };
     #[cfg(test)]
     let persistence_dir = ctx
         .setup_failure
@@ -1163,40 +1153,6 @@ pub(crate) async fn run_shell_child(
     };
     let turn_number = wake_persistence.turn_number(completion_data.turn_number);
     completion_data.turn_number = Some(turn_number);
-    let persistence = match session::persistence::new_with_explicit_dir(
-        &child_session_info,
-        persistence_dir,
-        effective_model_id.clone(),
-        sampling_client,
-        effective_sampling_config.model.clone(),
-        if is_wake {
-            crate::session::persistence::ExplicitSessionOpen::Wake
-        } else {
-            crate::session::persistence::ExplicitSessionOpen::New {
-                identity: Some(crate::session::persistence::ExplicitSessionIdentity {
-                    agent_id: agent_id.clone(),
-                    attempt_id: attempt_identity.clone(),
-                }),
-                next_trace_turn: Some(turn_number.saturating_add(1)),
-            }
-        },
-    )
-    .await
-    {
-        Ok(result) => result,
-        Err(e) => {
-            let msg = format!("Persistence error: {e}");
-            return setup_failure_output(
-                &msg,
-                &request,
-                &child_session_id,
-                &subagent_meta_dir,
-                &early_gcs_ctx,
-                start_artifacts.terminal_persistence_allowed(),
-                completion_data,
-            );
-        }
-    };
     let child_cwd = resolve_child_cwd(worktree_path.as_deref(), override_cwd, &ctx.parent_cwd);
     let covered_by_parent = xai_fsnotify::watch_root_covers(&ctx.parent_cwd, &child_cwd);
     let subagent_fs_watch = FsWatchCapabilities {
@@ -1460,17 +1416,6 @@ pub(crate) async fn run_shell_child(
     let wake_agent_name = definition.name.clone();
     let wake_reasoning_effort = effective_sampling_config.reasoning_effort;
     let subagent_session_default_agent_profile = Some(definition.name.clone());
-    let wake_persistence_tx = is_wake.then(|| persistence.tx.clone());
-    if !is_wake {
-        let _ = persistence
-            .tx
-            .send(crate::session::persistence::PersistenceMsg::CurrentModel {
-                model_id: effective_model_id.clone(),
-                agent: crate::session::persistence::PersistedAgent::from(&definition),
-                reasoning_effort: Some(effective_sampling_config.reasoning_effort),
-                context_window: None,
-            });
-    }
     crate::waterfall::mark(&request.id, crate::waterfall::stage::SESSION_SPAWN);
     spawn_timer.record(SubagentSpawnPhase::SpawnPrepare, start.elapsed());
     spawn_prepare_span.close();
@@ -1478,178 +1423,296 @@ pub(crate) async fn run_shell_child(
     let spawn_phase_parent = session_bootstrap_span.span().clone();
     let bootstrap_started_at = std::time::Instant::now();
     let pins = ctx.compaction_pins_for_child(&definition.user_message_template);
-    let spawn_result = session::spawn_session_on_thread(
-        child_session_info,
-        gateway.clone(),
-        effective_sampling_config,
-        credentials,
-        crate::agent::auth_method::new_shared_auth_method_id(Some(ctx.auth_method_id.clone())),
-        Some(ctx.auth_manager.clone()),
-        attribution_callback,
-        tool_ctx,
-        agent_mcp_servers,
-        vec![],
-        Default::default(),
-        parent_mcp_pool,
-        Vec::new(),
-        true,
-        false,
-        None,
-        persistence,
-        forked_conversation,
-        None,
-        None,
-        initial_child_tokens,
-        crate::session::StartupHints {
-            inherited_prefix_len: Some(inherited_prefix_len),
-            is_subagent: true,
-            non_interactive: ctx.parent_non_interactive,
-            parent_session_id: Some(ctx.parent_session_id.clone()),
-            subagent_type: Some(request.subagent_type.clone()),
-            preserve_inherited_system: verbatim_mirror_fork,
-            parent_cwd: Some(ctx.parent_cwd.clone()),
-            ..Default::default()
-        },
-        xai_grok_workspace::permission::ClientType::Generic,
-        auto_compact_threshold_percent,
-        xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL.to_string(),
-        pins.mode,
-        ctx.resolve_compaction_verbatim_input(),
-        ctx.resolve_long_reasoning_reminder(),
-        ctx.resolve_compaction_tool_choice(),
-        pins.two_pass,
-        None,
-        None,
-        std::sync::Arc::new(parking_lot::Mutex::new(
-            xai_grok_workspace::file_system::CodebaseIndexManager::new(),
-        )),
-        false,
-        subagent_fs_watch,
-        crate::session::notifications::SessionClientCaps::new(false, true),
-        None,
-        None,
-        None,
-        None,
-        false,
-        false,
-        ctx.agent_config
-            .as_ref()
-            .map(crate::session::file_acceleration::settings)
-            .unwrap_or_default(),
-        std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
-        definition,
-        subagent_session_default_agent_profile,
-        if inherit_skills {
-            ctx.parent_skills_config.clone()
-        } else {
-            xai_grok_agent::prompt::skills::SkillsConfig::default()
-        },
-        if inherit_skills {
-            ctx.parent_skills.take()
-        } else {
-            None
-        },
-        ctx.parent_compat,
-        ctx.parent_paths_config.clone(),
-        false,
-        None,
-        None,
-        None,
-        Vec::new(),
-        None,
-        if verbatim_mirror_fork {
-            None
-        } else if let Some(scope) = agent_memory_scope {
-            ctx.memory_config.as_ref().map(|mc| {
-                let mut c = mc.clone();
-                let resolved = scope.resolve_dir(&agent_name_for_memory, &ctx.parent_cwd);
-                c.enabled = true;
-                c.root_dir_override = Some(resolved.path);
-                c.flat_memory_root = resolved.is_project_scoped;
-                c
-            })
-        } else {
-            ctx.memory_config.clone()
-        },
-        false,
-        Default::default(),
-        ctx.managed_mcp_state.clone(),
-        ctx.managed_mcp_proxy_base_url.clone(),
-        effective_model_id,
-        ctx.yolo_mode
-            || matches!(
-                agent_permission_mode,
-                xai_grok_agent::config::PermissionMode::BypassPermissions
+    let resident_policy = if idle.enabled()
+        && active_agent_messages_enabled
+        && !request.owner.is_workflow()
+        && worktree_path.is_none()
+        && task_output_budget.is_none()
+        && ctx.parent_cmd_tx.is_some()
+        && ctx.client_hooks.is_empty()
+    {
+        // Re-evaluate the parent's policy on every wake. An incompatible
+        // toolset, origin or model requires a fresh actor and fresh grants.
+        serde_json::to_value((
+            (
+                &definition,
+                &definition.plugin_name,
+                &effective_runtime.role_prompt,
             ),
-        false,
-        None,
-        ctx.inference_idle_timeout_secs,
-        None,
-        ctx.resolve_subagent_rate_limit_max_attempts(&subagent_model_id),
-        ctx.web_search_sampling_config.clone(),
-        ctx.web_fetch_config.clone(),
-        ctx.image_gen_config.clone(),
-        ctx.video_gen_config.clone(),
-        ctx.app_builder_deployer_config.clone(),
-        ctx.write_file_enabled,
-        active_agent_messages_enabled,
-        agent_message_sender,
-        ctx.goal_enabled,
-        ctx.background_workflows_enabled,
-        true,
-        ctx.subagents_max_depth,
-        ctx.workflow_max_concurrent_agents,
-        ctx.media_gen_batch_limits,
-        ctx.ask_user_question_enabled,
-        ctx.client_hooks.clone(),
-        None,
-        std::collections::HashMap::new(),
-        Vec::new(),
-        xai_grok_agent::prompt::context::PromptAudience::Subagent,
-        effective_runtime.role_prompt.clone(),
-        None,
-        ctx.disable_web_search,
-        ctx.backend_tools_enabled,
-        ctx.respect_gitignore,
-        ctx.path_not_found_hints,
-        std::mem::take(&mut ctx.tool_params_json),
-        crate::session::session_create_prefetch::SessionCreatePrefetch::ready(
-            ctx.plugin_registry.clone(),
-        ),
-        None,
-        ctx.models_manager.clone(),
-        parent_traceparent,
-        ctx.permission_handle.clone(),
-        ctx.api_key_provider.clone(),
-        ctx.image_description_model.clone(),
-        ctx.hook_registry.clone(),
-        ctx.workspace_ops.clone(),
-        vec![],
-        ctx.todo_gate,
-        ctx.remote_settings.clone(),
-        std::mem::take(&mut ctx.laziness_debug_log),
-        ctx.parent_terminal_backend.clone(),
-        if request.owner.is_workflow() {
-            None
-        } else {
-            ctx.parent_scheduler_handle.clone()
-        },
-        subagent_max_turns,
-        if verbatim_mirror_fork && !request.owner.is_workflow() {
-            std::mem::take(&mut ctx.parent_tool_definitions)
-        } else {
-            None
-        },
-        ctx.feature(crate::agent::config::Feature::SubagentModelInheritance),
-        false,
-        Some(xai_grok_telemetry::subagent_spawn::SpawnPhaseContext {
-            timer: spawn_timer.clone(),
-            parent: spawn_phase_parent,
-        }),
-        Some(ctx.subagent_sampling_semaphore.clone()),
-        None,
-    )
-    .await;
+            (&agent_permission_mode, ctx.yolo_mode, &ctx.auth_method_id),
+            (&tracker_child_cwd, &ctx.parent_mcp_configs),
+            (
+                &tracker_model_id,
+                &subagent_model_id,
+                &effective_sampling_config.base_url,
+                &wake_reasoning_effort,
+            ),
+            (
+                ctx.write_file_enabled,
+                ctx.backend_tools_enabled,
+                ctx.disable_web_search,
+            ),
+            (subagent_max_turns, ctx.subagents_max_depth),
+        ))
+        .ok()
+    } else {
+        None
+    };
+    let resident = if is_wake {
+        match idle
+            .checkout(
+                &request.id,
+                &ctx,
+                resident_policy.as_ref(),
+                agent_message_sender.clone(),
+            )
+            .await
+        {
+            Ok(session) => session,
+            Err(message) => {
+                return child_run_output(failure_result(&request, message), completion_data, None);
+            }
+        }
+    } else {
+        None
+    };
+    let spawn_result = if let Some(session) = resident {
+        Ok(session)
+    } else {
+        let sampling_client = match crate::sampling::Client::new(effective_sampling_config.clone())
+        {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = format!("Sampling client error: {e}");
+                return setup_failure_output(
+                    &msg,
+                    &request,
+                    &child_session_id,
+                    &subagent_meta_dir,
+                    &early_gcs_ctx,
+                    start_artifacts.terminal_persistence_allowed(),
+                    completion_data,
+                );
+            }
+        };
+        let persistence = match session::persistence::new_with_explicit_dir(
+            &child_session_info,
+            persistence_dir,
+            effective_model_id.clone(),
+            sampling_client,
+            effective_sampling_config.model.clone(),
+            if is_wake {
+                crate::session::persistence::ExplicitSessionOpen::Wake
+            } else {
+                crate::session::persistence::ExplicitSessionOpen::New {
+                    identity: Some(crate::session::persistence::ExplicitSessionIdentity {
+                        agent_id: agent_id.clone(),
+                        attempt_id: attempt_identity.clone(),
+                    }),
+                    next_trace_turn: Some(turn_number.saturating_add(1)),
+                }
+            },
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(e) => {
+                let msg = format!("Persistence error: {e}");
+                return setup_failure_output(
+                    &msg,
+                    &request,
+                    &child_session_id,
+                    &subagent_meta_dir,
+                    &early_gcs_ctx,
+                    start_artifacts.terminal_persistence_allowed(),
+                    completion_data,
+                );
+            }
+        };
+        if !is_wake {
+            let _ =
+                persistence
+                    .tx
+                    .send(crate::session::persistence::PersistenceMsg::CurrentModel {
+                        model_id: effective_model_id.clone(),
+                        agent: crate::session::persistence::PersistedAgent::from(&definition),
+                        reasoning_effort: Some(effective_sampling_config.reasoning_effort),
+                        context_window: None,
+                    });
+        }
+        session::spawn_session_on_thread(
+            child_session_info,
+            gateway.clone(),
+            effective_sampling_config,
+            credentials,
+            crate::agent::auth_method::new_shared_auth_method_id(Some(ctx.auth_method_id.clone())),
+            Some(ctx.auth_manager.clone()),
+            attribution_callback,
+            tool_ctx,
+            agent_mcp_servers,
+            vec![],
+            Default::default(),
+            parent_mcp_pool,
+            Vec::new(),
+            true,
+            false,
+            None,
+            persistence,
+            forked_conversation,
+            None,
+            None,
+            initial_child_tokens,
+            crate::session::StartupHints {
+                inherited_prefix_len: Some(inherited_prefix_len),
+                is_subagent: true,
+                non_interactive: ctx.parent_non_interactive,
+                parent_session_id: Some(ctx.parent_session_id.clone()),
+                subagent_type: Some(request.subagent_type.clone()),
+                preserve_inherited_system: verbatim_mirror_fork,
+                parent_cwd: Some(ctx.parent_cwd.clone()),
+                ..Default::default()
+            },
+            xai_grok_workspace::permission::ClientType::Generic,
+            auto_compact_threshold_percent,
+            xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL.to_string(),
+            pins.mode,
+            ctx.resolve_compaction_verbatim_input(),
+            ctx.resolve_long_reasoning_reminder(),
+            ctx.resolve_compaction_tool_choice(),
+            pins.two_pass,
+            None,
+            None,
+            std::sync::Arc::new(parking_lot::Mutex::new(
+                xai_grok_workspace::file_system::CodebaseIndexManager::new(),
+            )),
+            false,
+            subagent_fs_watch,
+            crate::session::notifications::SessionClientCaps::new(false, true),
+            None,
+            None,
+            None,
+            None,
+            false,
+            false,
+            ctx.agent_config
+                .as_ref()
+                .map(crate::session::file_acceleration::settings)
+                .unwrap_or_default(),
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            definition,
+            subagent_session_default_agent_profile,
+            if inherit_skills {
+                ctx.parent_skills_config.clone()
+            } else {
+                xai_grok_agent::prompt::skills::SkillsConfig::default()
+            },
+            if inherit_skills {
+                ctx.parent_skills.take()
+            } else {
+                None
+            },
+            ctx.parent_compat,
+            ctx.parent_paths_config.clone(),
+            false,
+            None,
+            None,
+            None,
+            Vec::new(),
+            None,
+            if verbatim_mirror_fork {
+                None
+            } else if let Some(scope) = agent_memory_scope {
+                ctx.memory_config.as_ref().map(|mc| {
+                    let mut c = mc.clone();
+                    let resolved = scope.resolve_dir(&agent_name_for_memory, &ctx.parent_cwd);
+                    c.enabled = true;
+                    c.root_dir_override = Some(resolved.path);
+                    c.flat_memory_root = resolved.is_project_scoped;
+                    c
+                })
+            } else {
+                ctx.memory_config.clone()
+            },
+            false,
+            Default::default(),
+            ctx.managed_mcp_state.clone(),
+            ctx.managed_mcp_proxy_base_url.clone(),
+            effective_model_id,
+            ctx.yolo_mode
+                || matches!(
+                    agent_permission_mode,
+                    xai_grok_agent::config::PermissionMode::BypassPermissions
+                ),
+            false,
+            None,
+            ctx.inference_idle_timeout_secs,
+            None,
+            ctx.resolve_subagent_rate_limit_max_attempts(&subagent_model_id),
+            ctx.web_search_sampling_config.clone(),
+            ctx.web_fetch_config.clone(),
+            ctx.image_gen_config.clone(),
+            ctx.video_gen_config.clone(),
+            ctx.app_builder_deployer_config.clone(),
+            ctx.write_file_enabled,
+            active_agent_messages_enabled,
+            agent_message_sender,
+            ctx.goal_enabled,
+            ctx.background_workflows_enabled,
+            true,
+            ctx.subagents_max_depth,
+            ctx.workflow_max_concurrent_agents,
+            ctx.media_gen_batch_limits,
+            ctx.ask_user_question_enabled,
+            ctx.client_hooks.clone(),
+            None,
+            std::collections::HashMap::new(),
+            Vec::new(),
+            xai_grok_agent::prompt::context::PromptAudience::Subagent,
+            effective_runtime.role_prompt.clone(),
+            None,
+            ctx.disable_web_search,
+            ctx.backend_tools_enabled,
+            ctx.respect_gitignore,
+            ctx.path_not_found_hints,
+            std::mem::take(&mut ctx.tool_params_json),
+            crate::session::session_create_prefetch::SessionCreatePrefetch::ready(
+                ctx.plugin_registry.clone(),
+            ),
+            None,
+            ctx.models_manager.clone(),
+            parent_traceparent,
+            ctx.permission_handle.clone(),
+            ctx.api_key_provider.clone(),
+            ctx.image_description_model.clone(),
+            ctx.hook_registry.clone(),
+            ctx.workspace_ops.clone(),
+            vec![],
+            ctx.todo_gate,
+            ctx.remote_settings.clone(),
+            std::mem::take(&mut ctx.laziness_debug_log),
+            ctx.parent_terminal_backend.clone(),
+            if request.owner.is_workflow() {
+                None
+            } else {
+                ctx.parent_scheduler_handle.clone()
+            },
+            subagent_max_turns,
+            if verbatim_mirror_fork && !request.owner.is_workflow() {
+                std::mem::take(&mut ctx.parent_tool_definitions)
+            } else {
+                None
+            },
+            ctx.feature(crate::agent::config::Feature::SubagentModelInheritance),
+            false,
+            Some(xai_grok_telemetry::subagent_spawn::SpawnPhaseContext {
+                timer: spawn_timer.clone(),
+                parent: spawn_phase_parent,
+            }),
+            Some(ctx.subagent_sampling_semaphore.clone()),
+            None,
+        )
+        .await
+    };
     crate::waterfall::mark(&request.id, crate::waterfall::stage::SESSION_UP);
     spawn_timer.record(
         SubagentSpawnPhase::SessionBootstrap,
@@ -1676,18 +1739,27 @@ pub(crate) async fn run_shell_child(
             return child_run_output(result, completion_data, None);
         }
     };
-    let session::SessionInitResult {
-        handle: child_handle,
-        permission_events_rx: mut permission_rx,
-        toolset: child_toolset,
-        ..
-    } = child_init;
+    let mut child_init = child_init;
+    let child_handle = &child_init.handle;
+    let permission_rx = &mut child_init.permission_events_rx;
+    let child_toolset = &child_init.toolset;
+    let wake_persistence_tx = is_wake.then(|| child_handle.persistence_tx.clone());
+    if is_wake && !child_handle.signals_handle.reset_subagent_progress().await {
+        let _ = child_handle
+            .cmd_tx
+            .send(SessionCommand::Shutdown(session::ShutdownKind::Graceful));
+        return child_run_output(
+            failure_result(&request, "Cannot initialize subagent progress"),
+            completion_data,
+            None,
+        );
+    }
     session::bind_installed_toolset(
         &ctx.workspace_ops,
         &child_handle.info.id,
         child_handle.tool_context.cwd.as_path(),
         &child_handle.hunk_tracker_handle,
-        &child_toolset,
+        child_toolset,
     );
     let ready_to_first_turn_span = phase_region(SubagentSpawnPhase::ReadyToFirstTurn);
     let (receipt_sink, receipt_stream) = mpsc::channel(ACTIVE_MESSAGE_RECEIPT_CAPACITY);
@@ -1711,7 +1783,7 @@ pub(crate) async fn run_shell_child(
         None => uuid::Uuid::now_v7().to_string(),
     });
     let mut attempt = Box::pin(run_one_turn_attempt(OneTurnAttemptInput {
-        child_handle: &child_handle,
+        child_handle,
         request: &request,
         worktree_path: worktree_path.as_deref(),
         task_prompt_text: &task_prompt_text,
@@ -1815,7 +1887,11 @@ pub(crate) async fn run_shell_child(
                                 }
                             };
                             matches!(
-                                tokio::time::timeout(WAKE_START_FLUSH_TIMEOUT, response).await,
+                                tokio::time::timeout(
+                                    wake_flush_timeout(hold_wake_start_flush_ack),
+                                    response
+                                )
+                                .await,
                                 Ok(Ok(Ok(())))
                             )
                         }
@@ -1830,26 +1906,8 @@ pub(crate) async fn run_shell_child(
                         "accepted wake trace turn did not persist before the deadline"
                     );
                     wake_start_abort.cancel();
-                    #[cfg(test)]
-                    let hold_wake_abort_flush_ack = ctx
-                        .run_shell_child_harness
-                        .as_ref()
-                        .is_some_and(|harness| harness.hold_wake_abort_flush_ack);
-                    #[cfg(not(test))]
-                    let hold_wake_abort_flush_ack = false;
-                    if let Some(wake_persistence_tx) = wake_persistence_tx.as_ref() {
-                        wake_persistence
-                            .abort(
-                                wake_persistence_tx,
-                                hold_wake_abort_flush_ack,
-                                &request.id,
-                                turn_number,
-                            )
-                            .await;
-                    }
-                    if is_wake {
-                        let _ = reporter.settle_deferred_start(false).await;
-                    }
+                    restore_wake_after_teardown = is_wake;
+                    start_artifacts.forbid_terminal_persistence();
                     drop(release);
                     false
                 } else {
@@ -1867,7 +1925,6 @@ pub(crate) async fn run_shell_child(
                         drop(release);
                         restore_wake_after_teardown = true;
                         wake_start_abort.cancel();
-                        let _ = reporter.settle_deferred_start(false).await;
                         start_artifacts.forbid_terminal_persistence();
                         false
                     } else {
@@ -1910,9 +1967,18 @@ pub(crate) async fn run_shell_child(
         )
         .await;
         if restore_wake_after_teardown {
+            // Roll back after the old actor's last writes and before reporting
+            // rejection. Otherwise shutdown can rewrite the restored summary.
+            #[cfg(test)]
+            let hold_ack = ctx
+                .run_shell_child_harness
+                .as_ref()
+                .is_some_and(|harness| harness.hold_wake_abort_flush_ack);
+            #[cfg(not(test))]
+            let hold_ack = false;
             if let Some(wake_persistence_tx) = wake_persistence_tx.as_ref() {
                 wake_persistence
-                    .abort(wake_persistence_tx, false, &request.id, turn_number)
+                    .abort(wake_persistence_tx, hold_ack, &request.id, turn_number)
                     .await;
             }
             let _ = reporter.settle_deferred_start(false).await;
@@ -2022,7 +2088,7 @@ pub(crate) async fn run_shell_child(
     .await;
     let trace_token_totals = child_actor_query(
         "session_usage",
-        child_handle.chat_state_handle.try_get_session_usage(),
+        child_handle.chat_state_handle.try_get_subagent_usage(),
         Err(()),
     )
     .await
@@ -2032,7 +2098,7 @@ pub(crate) async fn run_shell_child(
         .as_ref()
         .map(xai_chat_state::UsageTotals::total_tokens)
         .unwrap_or(0);
-    let (tool_calls, turns) = signals_snapshot_counts(&child_handle)
+    let (tool_calls, turns) = signals_snapshot_counts(child_handle)
         .await
         .unwrap_or((0, 0));
     result.tool_calls = tool_calls;
@@ -2228,7 +2294,7 @@ pub(crate) async fn run_shell_child(
     let fold_acked = capture_and_fold_one_turn_usage(
         &mut result,
         OneTurnUsageInput {
-            child_handle: &child_handle,
+            child_handle,
             task_budget_usage: task_output_budget.as_ref().map(|budget| budget.usage()),
             cancellation_may_hide_usage,
             parent_cmd_tx: ctx.parent_cmd_tx.as_ref(),
@@ -2306,7 +2372,7 @@ pub(crate) async fn run_shell_child(
         }
         (None, None) => {}
     }
-    {
+    let flushed = {
         let (respond_to, ack) = oneshot::channel();
         if child_handle
             .cmd_tx
@@ -2314,40 +2380,57 @@ pub(crate) async fn run_shell_child(
             .is_ok()
         {
             match tokio::time::timeout(CHILD_COMPLETION_FLUSH_TIMEOUT, ack).await {
-                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Ok(()))) => true,
                 Ok(Ok(Err(error))) => {
                     tracing::warn!(
                         subagent_id = %request.id,
                         %error,
                         "child transcript flush failed before completion"
-                    )
+                    );
+                    false
                 }
                 Ok(Err(_)) => {
                     tracing::warn!(
                         subagent_id = %request.id,
                         "child session dropped the transcript flush ack before completion"
-                    )
+                    );
+                    false
                 }
                 Err(_) => {
                     tracing::warn!(
                         subagent_id = %request.id,
                         "child transcript flush timed out before completion"
-                    )
+                    );
+                    false
                 }
             }
+        } else {
+            false
         }
-    }
-    crate::waterfall::mark(&request.id, crate::waterfall::stage::FLUSH_DONE);
-    let _ = child_handle.cmd_tx.send(SessionCommand::Shutdown(
-        crate::session::ShutdownKind::Graceful,
-    ));
-    drop(child_handle);
-    if !await_session_thread_exit(&child_thread, UNPROMOTED_SESSION_THREAD_EXIT_TIMEOUT).await {
-        tracing::warn!(
-            subagent_id = %request.id,
-            child_session_id = %child_session_id.0,
-            "completed child actor did not exit before the teardown bound"
-        );
+    };
+    if let (Some(policy), Some(parent)) = (resident_policy, ctx.parent_cmd_tx.as_ref())
+        && promoted
+        && terminal_persistence_allowed
+        && result.success
+        && fold_acked
+        && flushed
+        && !result.cancelled
+        && !cancel_token.is_cancelled()
+        && !parent.is_closed()
+    {
+        idle.park(child_init, child_thread, parent.clone(), policy);
+    } else {
+        let _ = child_handle.cmd_tx.send(SessionCommand::Shutdown(
+            crate::session::ShutdownKind::Graceful,
+        ));
+        drop(child_init);
+        if !await_session_thread_exit(&child_thread, UNPROMOTED_SESSION_THREAD_EXIT_TIMEOUT).await {
+            tracing::warn!(
+                subagent_id = %request.id,
+                child_session_id = %child_session_id.0,
+                "completed child actor did not exit before the teardown bound"
+            );
+        }
     }
     ctx.workspace_ops
         .end_local_session(child_session_id.0.as_ref());

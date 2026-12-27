@@ -33,6 +33,38 @@ async fn test_session_signals_basic() {
 }
 
 #[tokio::test]
+async fn wake_resets_progress_without_rewinding_session_signals() {
+    let handle = spawn_signals_actor();
+    handle.increment_turn();
+    handle.record_tool_call("read");
+    handle.record_tool_call("edit");
+    handle.record_error();
+    handle.update_context_usage(100, 200);
+    handle.take_turn_end_snapshot().await.unwrap();
+    assert_eq!(handle.subagent_progress().await.unwrap().tool_call_count, 2);
+    assert!(handle.reset_subagent_progress().await);
+    handle.increment_turn();
+    handle.record_tool_call("read");
+    handle.record_tool_call("read");
+    let progress = handle.subagent_progress().await.unwrap();
+    assert_eq!(progress.turn_count, 1);
+    assert_eq!(progress.tool_call_count, 2);
+    assert_eq!(progress.error_count, 0);
+    assert_eq!(progress.tools_used, ["read"]);
+    assert_eq!(progress.tokens_used, 100);
+    assert_eq!(progress.context_usage_pct, 50);
+    let turn = handle.take_turn_end_snapshot().await.unwrap();
+    assert_eq!(turn.current.turn_count, 2);
+    assert_eq!(turn.current.tool_call_count, 4);
+    assert_eq!(turn.delta.delta_tool_calls, 2);
+    assert!(handle.reset_subagent_progress().await);
+    let next = handle.subagent_progress().await.unwrap();
+    assert!(next.tools_used.is_empty());
+    handle.shutdown();
+    assert!(!handle.reset_subagent_progress().await);
+}
+
+#[tokio::test]
 async fn test_pr_metrics_counters_and_turn_delta() {
     let (handle, actor) = SessionSignalsActor::new();
     let actor_handle = tokio::spawn(actor.run());

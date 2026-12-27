@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tdigests::TDigest;
 use tokio::sync::{mpsc, oneshot};
+use xai_grok_tools::implementations::grok_build::task::coordinator::SubagentProgress;
 
 use super::doom_loop_telemetry::merge_tightest_trigger;
 use super::inference_metrics::{InferenceLatencyStats, compute_percentiles};
@@ -563,6 +564,8 @@ pub enum SignalEvent {
     /// Restore full signals state from a persisted snapshot.
     /// Preferred over SeedCounts when a signals.json file exists.
     RestoreSignals(SessionSignals),
+    ResetSubagentProgress(oneshot::Sender<()>),
+    GetSubagentProgress(oneshot::Sender<SubagentProgress>),
     GetSnapshot(oneshot::Sender<SessionSignals>),
     CheckAndMarkSync(oneshot::Sender<bool>),
     Shutdown,
@@ -890,6 +893,18 @@ impl SessionSignalsHandle {
 
     // === Control Methods ===
 
+    /// Start an attempt without resetting session turn numbers or telemetry deltas.
+    pub(crate) async fn reset_subagent_progress(&self) -> bool {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(SignalEvent::ResetSubagentProgress(tx)).is_ok() && rx.await.is_ok()
+    }
+
+    pub(crate) async fn subagent_progress(&self) -> Option<SubagentProgress> {
+        let (tx, rx) = oneshot::channel();
+        self.tx.send(SignalEvent::GetSubagentProgress(tx)).ok()?;
+        rx.await.ok()
+    }
+
     /// Returns None if the actor has been shut down.
     pub async fn snapshot(&self) -> Option<SessionSignals> {
         let (tx, rx) = oneshot::channel();
@@ -1071,6 +1086,14 @@ impl SessionSignalsActor {
     ///
     /// This should be spawned as a background task.
     pub async fn run(mut self) {
+        #[derive(Default)]
+        struct Attempt {
+            initial_turns: u32,
+            initial_calls: u32,
+            initial_errors: u32,
+            tools: indexmap::IndexSet<String>,
+        }
+        let mut attempt: Option<Attempt> = None;
         while let Some(event) = self.rx.recv().await {
             match event {
                 // === Turn/Message Events ===
@@ -1137,6 +1160,9 @@ impl SessionSignalsActor {
                 // === Tool Events ===
                 SignalEvent::RecordToolCall(tool_name) => {
                     self.signals.tool_call_count += 1;
+                    if let Some(attempt) = &mut attempt {
+                        attempt.tools.insert(tool_name.clone());
+                    }
                     // Track per-turn tool usage (includes repeats)
                     self.tools_this_turn.push(tool_name.clone());
                     if self.tools_set.insert(tool_name.clone()) {
@@ -1573,6 +1599,39 @@ impl SessionSignalsActor {
                     // consecutive_cancellations tracks an in-progress frustration streak
                     // Restoring a non-zero value from a prior session would inflate frustration heuristics before the user has cancelled anything
                     self.signals.consecutive_cancellations = 0;
+                }
+                SignalEvent::ResetSubagentProgress(reply) => {
+                    attempt = Some(Attempt {
+                        initial_turns: self.signals.turn_count,
+                        initial_calls: self.signals.tool_call_count,
+                        initial_errors: self.signals.error_count,
+                        ..Default::default()
+                    });
+                    let _ = reply.send(());
+                }
+                SignalEvent::GetSubagentProgress(reply) => {
+                    let mut progress = SubagentProgress {
+                        turn_count: self.signals.turn_count,
+                        tool_call_count: self.signals.tool_call_count,
+                        error_count: self.signals.error_count,
+                        tokens_used: self.signals.context_tokens_used,
+                        context_window_tokens: self.signals.context_window_tokens,
+                        context_usage_pct: self.signals.context_window_usage,
+                        ..Default::default()
+                    };
+                    if let Some(attempt) = &attempt {
+                        progress.turn_count =
+                            progress.turn_count.saturating_sub(attempt.initial_turns);
+                        progress.tool_call_count = progress
+                            .tool_call_count
+                            .saturating_sub(attempt.initial_calls);
+                        progress.error_count =
+                            progress.error_count.saturating_sub(attempt.initial_errors);
+                        progress.tools_used = attempt.tools.iter().cloned().collect();
+                    } else {
+                        progress.tools_used = self.signals.tools_used.clone();
+                    }
+                    let _ = reply.send(progress);
                 }
                 SignalEvent::GetSnapshot(respond_to) => {
                     // Update duration before sending snapshot

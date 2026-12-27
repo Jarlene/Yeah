@@ -160,7 +160,7 @@ When you run a subagent in the background, retrieve its result later with `get_c
 
 ### Sending messages to subagents
 
-The `send_subagent_message` tool is off by default. Enable it with `GROK_ACTIVE_AGENT_MESSAGES` or `[features] active_agent_messages`.
+The `send_subagent_message` tool and idle session retention are on by default. To disable both, set `GROK_ACTIVE_AGENT_MESSAGES=0` or set `active_agent_messages = false` under `[features]` in your user config.
 
 The root session can send a follow-up to a subagent it owns. When the flag is on, a granted child also receives the tool:
 
@@ -171,13 +171,21 @@ A child whose parent is the root session cannot message the root. Curated harnes
 
 Child senders are bounded: 4 in-flight messages per sender-target pair, and 32 outbound messages per sender attempt. A send over the limit returns `QuotaExceeded`.
 
-An inactive subagent always wakes with the message as its next turn. For an active subagent, the optional `delivery` parameter controls how the message lands:
+An eligible idle subagent starts its next turn with the message. For an active subagent, the optional `delivery` parameter controls how the message lands:
 
 - `steer` (the default) joins the current turn at its next safe point.
 - `queue` waits as a protected later turn instead of entering the active turn.
 - `interject` is urgent: it is delivered ahead of pending steers at the earliest safe point, and it interrupts a subagent that is blocked waiting on background work so the subagent reads the message at once. Only the wait call ends early. The background work keeps running.
 
 If the subagent is active but between turns, `steer` and `interject` each become one protected queued turn and the subagent starts on it. The legacy `queue: true` flag is still accepted and means `delivery: "queue"`. `delivery` wins when both are present.
+
+#### Keeping a conversation open
+
+With active agent messages enabled, keep the original subagent ID and send follow-ups to that ID. For example, another authorized child can call `send_subagent_message` with `{"subagent_id":"<id>","text":"Review the revised patch.","delivery":"queue"}`. A queued peer message that arrives while the recipient finishes can wait in the coordinator's bounded mailbox for the next turn. An accepted message confirms admission. Check the subagent's output for the answer.
+
+The shell keeps up to four eligible idle sessions per coordinator by default. Set `GROK_SUBAGENT_IDLE_LIMIT` before launch to change this number. Zero disables in-memory retention. Idle sessions release their execution slots and do not poll the model. When the pool fills, the oldest idle session shuts down. A later message can still restore its saved conversation while the coordinator has the completion record.
+
+Workflows, isolated worktrees, clients with registered hooks, and tasks with separate output budgets skip the idle pool. Changes to the parent session or tool permissions can require a fresh runtime. Explicitly killing a child ends its eligibility for follow-ups. Closing the parent releases its idle children. The mailbox is local to the running coordinator and does not survive a process restart.
 
 The transcript shows each send as a one-line `Message` row: a verb for the outcome, then the subagent's label (its persona, role, tag, or Subagent fallback) and its description in curly quotes, as its `Subagent …: “…”` scrollback row quotes it, clamped to the first line and 40 characters. The verb carries the delivery, so a steer stays unmarked:
 

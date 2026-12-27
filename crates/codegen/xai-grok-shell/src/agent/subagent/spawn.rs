@@ -61,6 +61,7 @@ fn build_worker_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     xai_tty_utils::runtime::apply_blocking_pool(builder.enable_all()).build()
 }
 struct ShellChildRunner {
+    idle: super::residency::IdleSessions,
     agent_ref: LocalRef<MvpAgent>,
     /// Owned: panics are logged, coordinator teardown aborts stragglers.
     presentations: std::cell::RefCell<Vec<tokio_util::task::AbortOnDropHandle<()>>>,
@@ -109,6 +110,7 @@ impl coordinator::ChildRunner for ShellChildRunner {
     }
     fn run(&self, mut run: coordinator::ChildRunRequest<Self::Control>) -> Self::RunFuture {
         let agent_ref = self.agent_ref.clone();
+        let idle = self.idle.clone();
         Box::pin(async move {
             let this = agent_ref.get();
             let parent_sid = run.request.parent_session_id.clone();
@@ -218,6 +220,7 @@ impl coordinator::ChildRunner for ShellChildRunner {
                     completion_data,
                     gateway,
                     root_span,
+                    idle,
                 ))
             };
             drop(root_parent);
@@ -276,6 +279,9 @@ impl coordinator::ChildRunner for ShellChildRunner {
     }
     fn supports_wake(&self) -> bool {
         true
+    }
+    fn release_idle(&self, id: &str) {
+        self.idle.release(id);
     }
     fn supports_agent_message_sender(&self) -> bool {
         true
@@ -363,6 +369,12 @@ pub(crate) fn spawn_subagent_coordinator(
     limits: xai_grok_tools::implementations::grok_build::task::admission::SubagentLimits,
 ) {
     let runner = ShellChildRunner {
+        idle: super::residency::IdleSessions::new(
+            std::env::var("GROK_SUBAGENT_IDLE_LIMIT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(4),
+        ),
         agent_ref,
         presentations: Default::default(),
     };

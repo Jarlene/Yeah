@@ -180,6 +180,9 @@ pub trait ChildRunner: 'static {
     /// Whether `run` can continue a woken agent's persisted session in place.
     fn supports_wake(&self) -> bool;
 
+    /// Drop any idle runtime for this identity. Its persisted history is independent.
+    fn release_idle(&self, _subagent_id: &str) {}
+
     fn supports_agent_message_sender(&self) -> bool {
         false
     }

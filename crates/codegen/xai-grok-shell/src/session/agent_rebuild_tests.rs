@@ -56,6 +56,10 @@ impl ChildRunner for SenderProbeRunner {
 }
 
 async fn mint_test_sender(owner: SubagentOwner) -> Option<AgentMessageSender> {
+    mint_test_sender_for(owner, uuid::Uuid::now_v7().to_string()).await
+}
+
+async fn mint_test_sender_for(owner: SubagentOwner, id: String) -> Option<AgentMessageSender> {
     let (coordinator_sender, receiver) = SubagentCoordinator::<SenderProbeRunner>::channel();
     let (sender_tx, mut sender_rx) = tokio::sync::mpsc::unbounded_channel();
     let actor = tokio::spawn(
@@ -67,7 +71,6 @@ async fn mint_test_sender(owner: SubagentOwner) -> Option<AgentMessageSender> {
         .run(),
     );
     let backend = xai_grok_tools::implementations::grok_build::task::backend::ChannelBackend::from_coordinator(coordinator_sender);
-    let id = uuid::Uuid::now_v7().to_string();
     let spawn = tokio::spawn(async move {
         backend
             .spawn(
@@ -122,22 +125,80 @@ async fn child_rebuild_rejects_coordinator_authority() {
         .await;
 }
 
-async fn child_agent(
-    definition: AgentDefinition,
+fn child_spec(
     sender: Option<AgentMessageSender>,
     active_agent_messages_enabled: bool,
-) -> Agent {
+) -> Arc<AgentRebuildSpec> {
     let (event_tx, _event_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut spec = test_rebuild_spec_default();
     let fields = Arc::get_mut(&mut spec).unwrap();
     fields.prompt_audience = PromptAudience::Subagent;
     fields.subagent_depth = 1;
     fields.subagent_event_tx = Some(event_tx);
-    fields.agent_message_sender = sender;
+    fields.agent_message_sender = sender.map(parking_lot::Mutex::new);
     fields.active_agent_messages_enabled = active_agent_messages_enabled;
-    spec.build_agent(definition, xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL)
+    spec
+}
+
+async fn child_agent(
+    definition: AgentDefinition,
+    sender: Option<AgentMessageSender>,
+    active_agent_messages_enabled: bool,
+) -> Agent {
+    child_spec(sender, active_agent_messages_enabled)
+        .build_agent(definition, xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL)
         .await
         .unwrap()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn resident_child_rotates_only_its_own_attempt_sender() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let id = uuid::Uuid::now_v7().to_string();
+            let sender = mint_test_sender_for(SubagentOwner::Task, id.clone())
+                .await
+                .unwrap();
+            let next = mint_test_sender_for(SubagentOwner::Task, id.clone())
+                .await
+                .unwrap();
+            let other = mint_test_sender(SubagentOwner::Task).await.unwrap();
+            let mut spec = child_spec(Some(sender.clone()), true);
+            Arc::get_mut(&mut spec).unwrap().session_id_str = id.clone();
+            let mut definition = AgentDefinition::default_grok_build();
+            definition.capability_mode = Some(xai_tool_types::SubagentCapabilityMode::All);
+            let build = || {
+                spec.build_agent(
+                    definition.clone(),
+                    xai_grok_agent::DEFAULT_SYSTEM_PROMPT_LABEL,
+                )
+            };
+            let agent = build().await.unwrap();
+            let bridge = agent.tool_bridge();
+            assert!(!spec.refresh_subagent_sender(bridge, None).await);
+            assert!(!spec.refresh_subagent_sender(bridge, Some(other)).await);
+            assert!(
+                !spec
+                    .refresh_subagent_sender(bridge, Some(sender.clone()))
+                    .await
+            );
+            assert!(
+                spec.refresh_subagent_sender(bridge, Some(next.clone()))
+                    .await
+            );
+            let rebuilt = build().await.unwrap();
+            for agent in [&agent, &rebuilt] {
+                let current = agent
+                    .tool_bridge()
+                    .read_resource::<AgentMessageSenderResource>()
+                    .await
+                    .unwrap()
+                    .0;
+                assert!(current.is_new_attempt_for(&id, &sender));
+                assert!(!current.is_new_attempt_for(&id, &next));
+            }
+        })
+        .await;
 }
 
 async fn assert_no_child_messaging(agent: &Agent) {

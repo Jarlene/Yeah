@@ -722,6 +722,12 @@ pub(super) async fn run_session(
                         SessionCommand::SetToolOverrides { overrides } => {
                             session.set_tool_overrides(overrides);
                         }
+                        SessionCommand::RefreshSubagentSender { sender, respond_to } => {
+                            let idle = !state_is_busy(&*session.state.lock().await);
+                            let bridge = session.agent.borrow().tool_bridge().clone();
+                            let refreshed = idle && session.rebuild_spec.refresh_subagent_sender(&bridge, sender).await;
+                            let _ = respond_to.send(refreshed);
+                        }
                         SessionCommand::Prompt { prompt_id, prompt_blocks, prompt_mode, artifact_upload_ctx, client_identifier, screen_mode, verbatim, traceparent, json_schema, send_now, admission, tool_overrides_update, respond_to, prompt_admitted, persist_ack, parsed_prompt_tx } => {
                             let origin = super::PromptOrigin::from_prompt_id(&prompt_id);
                             let (actor_admitted, task_wake_fallback) = match admission {

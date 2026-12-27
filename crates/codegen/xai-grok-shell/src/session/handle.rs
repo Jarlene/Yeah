@@ -279,6 +279,19 @@ impl RegistryWriteOrder {
     }
 }
 impl SessionHandle {
+    pub(crate) async fn refresh_subagent_sender(
+        &self,
+        sender: Option<
+            xai_grok_tools::implementations::grok_build::task::types::AgentMessageSender,
+        >,
+    ) -> bool {
+        let (respond_to, rx) = oneshot::channel();
+        self.cmd_tx
+            .send(SessionCommand::RefreshSubagentSender { sender, respond_to })
+            .is_ok()
+            && rx.await.unwrap_or(false)
+    }
+
     pub(crate) fn message_delivery(&self) -> super::message_delivery::MessageDeliveryHandle {
         super::message_delivery::MessageDeliveryHandle::new(
             self.cmd_tx.clone(),

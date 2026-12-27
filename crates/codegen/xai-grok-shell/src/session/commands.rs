@@ -416,6 +416,11 @@ pub enum SessionCommand {
     SetToolOverrides {
         overrides: xai_grok_sampling_types::ToolOverrides,
     },
+    RefreshSubagentSender {
+        sender:
+            Option<xai_grok_tools::implementations::grok_build::task::types::AgentMessageSender>,
+        respond_to: oneshot::Sender<bool>,
+    },
     Prompt {
         prompt_id: String,
         prompt_blocks: Vec<acp::ContentBlock>,
