@@ -54,6 +54,7 @@ pub fn max_calls_per_batch(kind: ToolKind, limits: &MediaGenBatchLimits) -> Opti
         | ToolKind::MemoryGet
         | ToolKind::Task
         | ToolKind::ActiveAgentMessage
+        | ToolKind::Team
         | ToolKind::EnterPlan
         | ToolKind::ExitPlan
         | ToolKind::AskUser

@@ -64,6 +64,9 @@ impl SessionActor {
     /// A user Stop with `cancel_subagents` cancels all of this session's non-workflow children.
     /// Uses the session-bound backend API so the cancel cannot touch other sessions.
     pub(super) fn cancel_all_session_subagents(&self) {
+        if let Some(host) = &self.tool_context.smat {
+            host.stop();
+        }
         if let Some(event_tx) = self.tool_context.subagent_event_tx.clone() {
             use xai_grok_tools::implementations::grok_build::task::backend::ChannelBackend;
             let backend = ChannelBackend::for_session(event_tx, self.session_id_string());

@@ -55,6 +55,7 @@ impl ToolKind {
             ToolKind::MemoryGet => "Memory Read",
             ToolKind::Task => "Subagent",
             ToolKind::ActiveAgentMessage => "Send Subagent Message",
+            ToolKind::Team => "Agent Team",
             ToolKind::EnterPlan => "Enter Plan Mode",
             ToolKind::ExitPlan => "Exit Plan Mode",
             ToolKind::AskUser => "Ask User",
@@ -103,6 +104,7 @@ impl ToolKind {
             | ToolKind::Skill
             | ToolKind::Task
             | ToolKind::ActiveAgentMessage
+            | ToolKind::Team
             | ToolKind::ImageGen
             | ToolKind::VideoGen
             | ToolKind::ImageToVideo

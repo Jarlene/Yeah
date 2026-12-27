@@ -81,6 +81,7 @@ pub(crate) const ALL_TOOL_KINDS: &[ToolKind] = &[
     ToolKind::MemoryGet,
     ToolKind::Task,
     ToolKind::ActiveAgentMessage,
+    ToolKind::Team,
     ToolKind::EnterPlan,
     ToolKind::ExitPlan,
     ToolKind::AskUser,
@@ -149,7 +150,7 @@ pub(crate) fn kind_allowed(mode: CapabilityMode, kind: ToolKind) -> bool {
         Desktop => matches!(mode, M::ReadWrite | M::Execute),
 
         // Catch-all: only `All` mode keeps it (early-return above)
-        Other => false,
+        Team | Other => false,
     }
 }
 

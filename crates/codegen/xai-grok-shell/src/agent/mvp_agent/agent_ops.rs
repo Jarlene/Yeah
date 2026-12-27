@@ -4379,6 +4379,14 @@ impl MvpAgent {
             })?;
         tool_ctx.subagent_event_tx = Some(self.subagent_event_tx.event_sender().0);
         tool_ctx.subagent_coordinator_sender = Some(self.subagent_event_tx.clone());
+        {
+            let cfg = self.cfg.borrow();
+            if cfg.subagents_enabled && cfg.subagents.smat.enabled {
+                tool_ctx.smat = Some(Arc::new(crate::session::smat::Host::new(
+                    cfg.subagents.smat.limits,
+                )));
+            }
+        }
         tool_ctx.synthetic_trace_tx = self
             .subagent_presentation
             .borrow()

@@ -1,0 +1,1504 @@
+//! Durable state of one team. The host serializes transitions and persists a
+//! candidate snapshot before acknowledging it or executing its pending work.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+const MEMBER_TEXT_BYTES: usize = 4096;
+const MAX_SECONDS: u64 = 7 * 24 * 3600;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct Limits {
+    pub(crate) max_active: usize,
+    pub(crate) max_members: usize,
+    pub(crate) max_attempts: usize,
+    pub(crate) deadline_seconds: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_active: 4,
+            max_members: 12,
+            max_attempts: 36,
+            deadline_seconds: 1800,
+        }
+    }
+}
+
+impl Limits {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if !(1..=256).contains(&self.max_active)
+            || !(1..=512).contains(&self.max_members)
+            || !(1..=4096).contains(&self.max_attempts)
+            || !(1..=MAX_SECONDS).contains(&self.deadline_seconds)
+        {
+            return Err("invalid SMAT limits: active 1..256, members 1..512, attempts 1..4096, seconds 1..604800".into());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RunStatus {
+    Running,
+    Interrupted,
+    Cancelled,
+    Partial,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MemberState {
+    Queued,
+    Active,
+    Parking,
+    Waiting,
+    Retiring,
+    Retired,
+    Failed,
+    Cancelled,
+}
+
+impl MemberState {
+    fn in_flight(self) -> bool {
+        matches!(self, Self::Active | Self::Parking | Self::Retiring)
+    }
+
+    fn done(self) -> bool {
+        matches!(self, Self::Retired | Self::Failed | Self::Cancelled)
+    }
+
+    fn accepts_messages(self) -> bool {
+        !self.done() && self != Self::Retiring
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Message {
+    id: u64,
+    from: String,
+    body: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Member {
+    pub(crate) id: String,
+    pub(crate) generation: u64,
+    pub(crate) session_id: String,
+    pub(crate) resume_from: Option<String>,
+    pub(crate) recruited_by: Option<String>,
+    pub(crate) handoff: String,
+    pub(crate) inherit: bool,
+    pub(crate) state: MemberState,
+    pub(crate) signal_seq: u64,
+    pub(crate) signals: Vec<String>,
+    #[serde(default)]
+    inbox: Vec<Message>,
+    #[serde(default)]
+    read_through: u64,
+    pub(crate) wake_at: Option<u64>,
+    pub(crate) summary: String,
+    pub(crate) outcome: String,
+    pub(crate) refs: Vec<String>,
+    pub(crate) remaining: Option<String>,
+    queued_at: u64,
+}
+
+impl Member {
+    fn queued(
+        id: String,
+        recruited_by: Option<String>,
+        handoff: String,
+        inherit: bool,
+        revision: u64,
+    ) -> Self {
+        Self {
+            id,
+            generation: 1,
+            session_id: Uuid::now_v7().to_string(),
+            resume_from: None,
+            recruited_by,
+            handoff,
+            inherit,
+            state: MemberState::Queued,
+            signal_seq: 0,
+            signals: Vec::new(),
+            inbox: Vec::new(),
+            read_through: 0,
+            wake_at: None,
+            summary: String::new(),
+            outcome: String::new(),
+            refs: Vec::new(),
+            remaining: None,
+            queued_at: revision,
+        }
+    }
+
+    pub(crate) fn has_unread(&self) -> bool {
+        self.inbox.last().is_some_and(|m| m.id > self.read_through)
+    }
+
+    fn requeue(&mut self, revision: u64) {
+        self.state = MemberState::Queued;
+        self.generation += 1;
+        self.resume_from = Some(std::mem::replace(
+            &mut self.session_id,
+            Uuid::now_v7().to_string(),
+        ));
+        self.inherit = false;
+        self.wake_at = None;
+        self.queued_at = revision;
+    }
+
+    fn signal(&mut self, reason: String, revision: u64) {
+        self.signal_seq += 1;
+        // Retain recent reasons while keeping the sequence monotonic even if flooded.
+        if self.signals.len() >= 8 {
+            self.signals.remove(0);
+        }
+        self.signals.push(reason);
+        if self.state == MemberState::Waiting {
+            self.requeue(revision);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Note {
+    note_id: u64,
+    kind: String,
+    key: Option<String>,
+    author: String,
+    last_editor: String,
+    version: u64,
+    revision: u64,
+    body: String,
+    refs: Vec<String>,
+    deleted: bool,
+    reason: Option<String>,
+}
+
+impl Note {
+    fn withdraw(&mut self, reason: String) {
+        self.deleted = true;
+        self.reason = Some(reason);
+        self.body.clear();
+        self.refs.clear();
+    }
+
+    fn receipt(&self) -> Value {
+        json!({"note_id":self.note_id, "version":self.version, "revision":self.revision})
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Receipt {
+    digest: String,
+    result: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct Run {
+    schema_version: u32,
+    pub(crate) run_id: String,
+    pub(crate) root_session_id: String,
+    pub(crate) goal: String,
+    pub(crate) limits: Limits,
+    pub(crate) status: RunStatus,
+    pub(crate) members: BTreeMap<String, Member>,
+    pub(crate) used: u64,
+    pub(crate) deadline: u64,
+    pub(crate) attempts: usize,
+    pub(crate) revision: u64,
+    pub(crate) reason: String,
+    notes: Vec<Note>,
+    receipts: BTreeMap<String, Receipt>,
+}
+
+impl Run {
+    pub(crate) fn new(
+        run_id: String,
+        root_session_id: String,
+        goal: String,
+        limits: Limits,
+        now: u64,
+    ) -> Result<Self, String> {
+        limits.validate()?;
+        if run_id.is_empty() || root_session_id.is_empty() || goal.trim().is_empty() {
+            return Err("SMAT requires a run id, root session and goal".into());
+        }
+        let first = Member::queued("A1".into(), None, goal.clone(), false, 1);
+        Ok(Self {
+            schema_version: 1,
+            run_id,
+            root_session_id,
+            goal,
+            limits,
+            status: RunStatus::Running,
+            members: BTreeMap::from([(first.id.clone(), first)]),
+            used: 0,
+            deadline: now.saturating_add(limits.deadline_seconds),
+            attempts: 0,
+            revision: 1,
+            reason: String::new(),
+            notes: Vec::new(),
+            receipts: BTreeMap::new(),
+        })
+    }
+
+    pub(crate) fn dispatch(&mut self, now: u64) -> Option<Member> {
+        self.tick(now);
+        if self.status != RunStatus::Running
+            || self.attempts >= self.limits.max_attempts
+            || self
+                .members
+                .values()
+                .filter(|m| m.state.in_flight())
+                .count()
+                >= self.limits.max_active
+        {
+            return None;
+        }
+        let member = self
+            .members
+            .values_mut()
+            .filter(|m| m.state == MemberState::Queued)
+            .min_by_key(|m| m.queued_at)?;
+        member.state = MemberState::Active;
+        self.attempts += 1;
+        self.revision += 1;
+        Some(member.clone())
+    }
+
+    pub(crate) fn complete(
+        &mut self,
+        id: &str,
+        generation: u64,
+        success: bool,
+        mut summary: String,
+        now: u64,
+    ) -> Result<(), String> {
+        let member = self.members.get_mut(id).ok_or("forbidden")?;
+        if self.status != RunStatus::Running
+            || member.generation != generation
+            || !member.state.in_flight()
+        {
+            return Err("stale_generation".into());
+        }
+        self.revision += 1;
+        if success && member.state == MemberState::Active && member.has_unread() {
+            // A message arrived during the recipient's final model response.
+            member.requeue(self.revision);
+        } else if success && member.state == MemberState::Parking {
+            member.state = MemberState::Waiting;
+            if !member.signals.is_empty() {
+                member.requeue(self.revision);
+            }
+        } else {
+            if !success || member.state != MemberState::Retiring {
+                summary.truncate(summary.floor_char_boundary(MEMBER_TEXT_BYTES));
+                member.summary = summary;
+                member.outcome = if success { "completed" } else { "failed" }.into();
+            }
+            member.state = if member.outcome == "failed" {
+                MemberState::Failed
+            } else {
+                MemberState::Retired
+            };
+            member.wake_at = None;
+            self.release_claims(id);
+        }
+        self.tick(now);
+        Ok(())
+    }
+
+    fn release_claims(&mut self, id: &str) {
+        for note in &mut self.notes {
+            if !note.deleted && note.kind == "claim" && note.author == id {
+                note.version += 1;
+                note.revision = self.revision;
+                note.last_editor = id.into();
+                note.withdraw("owner left".into());
+            }
+        }
+    }
+
+    pub(crate) fn tick(&mut self, now: u64) -> bool {
+        if self.status != RunStatus::Running {
+            return false;
+        }
+        let previous = self.revision;
+        for member in self.members.values_mut() {
+            if member.state == MemberState::Waiting && member.wake_at.is_some_and(|t| t <= now) {
+                self.revision += 1;
+                member.signal("timeout".into(), self.revision);
+            }
+        }
+        if now >= self.deadline {
+            self.stop(RunStatus::Partial, "deadline reached".into());
+        } else if self.members.values().all(|m| m.state.done()) {
+            let success = self.members.values().all(|m| {
+                m.outcome == "completed"
+                    && !m.summary.trim().is_empty()
+                    && m.remaining.as_deref().is_none_or(str::is_empty)
+            });
+            self.stop(
+                if success {
+                    RunStatus::Succeeded
+                } else {
+                    RunStatus::Partial
+                },
+                String::new(),
+            );
+        } else if !self.members.values().any(|m| m.state.in_flight())
+            && self.attempts >= self.limits.max_attempts
+        {
+            self.stop(RunStatus::Partial, "budget_exhausted".into());
+        }
+        self.revision != previous
+    }
+
+    pub(crate) fn stop(&mut self, status: RunStatus, reason: String) {
+        if !matches!(self.status, RunStatus::Running | RunStatus::Interrupted)
+            || status == RunStatus::Running
+        {
+            return;
+        }
+        self.status = status;
+        self.reason = reason;
+        self.revision += 1;
+        if status != RunStatus::Interrupted {
+            for member in self.members.values_mut().filter(|m| !m.state.done()) {
+                member.state = MemberState::Cancelled;
+                member.wake_at = None;
+            }
+            for note in &mut self.notes {
+                if !note.deleted && note.kind == "claim" {
+                    note.version += 1;
+                    note.revision = self.revision;
+                    note.withdraw("team stopped".into());
+                }
+            }
+        }
+    }
+
+    pub(crate) fn resume(&mut self, now: u64) -> Result<(), String> {
+        self.limits.validate()?;
+        if self.schema_version != 1
+            || !matches!(self.status, RunStatus::Running | RunStatus::Interrupted)
+        {
+            return Err("unsupported or terminal SMAT run".into());
+        }
+        if self.deadline <= now || self.attempts >= self.limits.max_attempts {
+            return Err("budget_exhausted".into());
+        }
+        if self.members.values().any(|m| m.state.in_flight()) {
+            return Err("unconfirmed in-flight work; reconcile before resuming".into());
+        }
+        if self.members.is_empty()
+            || self.members.len() > self.limits.max_members
+            || self.members.iter().any(|(id, m)| {
+                *id != m.id
+                    || m.generation == 0
+                    || Uuid::parse_str(&m.session_id).is_err()
+                    || m.resume_from
+                        .as_ref()
+                        .is_some_and(|s| Uuid::parse_str(s).is_err())
+                    || (m.state == MemberState::Waiting && m.wake_at.is_none())
+            })
+        {
+            return Err("invalid SMAT snapshot".into());
+        }
+        self.status = RunStatus::Running;
+        self.reason.clear();
+        self.revision += 1;
+        self.tick(now);
+        Ok(())
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        let mut report = format!(
+            "SMAT {} {:?} · {} members · {} attempts · {} tokens · {}",
+            self.run_id,
+            self.status,
+            self.members.len(),
+            self.attempts,
+            self.used,
+            self.reason
+        );
+        if self.status == RunStatus::Running {
+            let count = |state| self.members.values().filter(|m| m.state == state).count();
+            let active = self
+                .members
+                .values()
+                .filter(|m| m.state.in_flight())
+                .count();
+            report.push_str(&format!(
+                "{active}/{} active · {} queued · {} waiting · {}s remaining",
+                self.limits.max_active,
+                count(MemberState::Queued),
+                count(MemberState::Waiting),
+                self.deadline.saturating_sub(super::now())
+            ));
+        }
+        for m in self.members.values() {
+            report.push_str(&format!("\n{} {:?} {}", m.id, m.state, m.summary));
+            if m.has_unread() {
+                let unread = m
+                    .inbox
+                    .iter()
+                    .rev()
+                    .take_while(|msg| msg.id > m.read_through)
+                    .count();
+                report.push_str(&format!(" · {unread} unread"));
+            }
+            if let Some(left) = &m.remaining {
+                report.push_str(&format!("\nRemaining: {left}"));
+            }
+            if !m.refs.is_empty() {
+                report.push_str(&format!("\nReferences: {}", m.refs.join(", ")));
+            }
+        }
+        report
+    }
+
+    pub(crate) fn board(&self) -> Value {
+        let notes: Vec<_> = self.notes.iter().filter(|note| !note.deleted).collect();
+        json!({"revision": self.revision, "notes": notes})
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Operation {
+    List {},
+    Send {
+        target: String,
+        body: String,
+    },
+    Inbox {
+        after_id: Option<u64>,
+    },
+    Recruit {
+        handoff: String,
+        context: Option<String>,
+        claim_key: Option<String>,
+    },
+    Wait {
+        reason: String,
+        timeout_s: u64,
+        seen_signal_seq: u64,
+    },
+    Wake {
+        target: String,
+        reason: String,
+        #[serde(default)]
+        refs: Vec<String>,
+    },
+    Retire {
+        summary: String,
+        outcome: String,
+        #[serde(default)]
+        refs: Vec<String>,
+        remaining: Option<String>,
+    },
+    Post {
+        kind: String,
+        body: String,
+        key: Option<String>,
+        #[serde(default)]
+        refs: Vec<String>,
+    },
+    Search {
+        kind: Option<String>,
+        query: Option<String>,
+        author: Option<String>,
+        since_revision: Option<u64>,
+        cursor: Option<u64>,
+        limit: Option<usize>,
+    },
+    Edit {
+        note_id: u64,
+        expected_version: u64,
+        body: String,
+        refs: Option<Vec<String>>,
+    },
+    Delete {
+        note_id: u64,
+        expected_version: u64,
+        reason: String,
+    },
+}
+
+fn check_board_text(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() {
+        return Err("expected non-empty text".into());
+    }
+    Ok(())
+}
+
+fn check_member_text(text: &str) -> Result<(), String> {
+    if text.trim().is_empty() || text.len() > MEMBER_TEXT_BYTES {
+        return Err("expected non-empty text of at most 4096 bytes".into());
+    }
+    Ok(())
+}
+
+fn check_refs(refs: &[String]) -> Result<(), String> {
+    if refs.len() > 32 || refs.iter().map(String::len).sum::<usize>() > 1024 {
+        return Err("references exceed 32 entries or 1024 bytes".into());
+    }
+    Ok(())
+}
+
+fn check_kind(kind: &str) -> Result<(), String> {
+    if !matches!(
+        kind,
+        "claim" | "contract" | "finding" | "progress" | "result" | "blocker"
+    ) {
+        return Err("invalid note kind".into());
+    }
+    Ok(())
+}
+
+impl Run {
+    pub(crate) fn apply(
+        &mut self,
+        member_id: &str,
+        generation: u64,
+        call_id: &str,
+        op: &str,
+        mut args: Value,
+        now: u64,
+    ) -> Result<Value, String> {
+        let member = self.members.get(member_id).ok_or("forbidden")?;
+        if self.status != RunStatus::Running || member.generation != generation {
+            return Err("stale_generation".into());
+        }
+        if now >= self.deadline {
+            return Err("budget_exhausted".into());
+        }
+        if call_id.is_empty() || call_id.len() > 512 {
+            return Err("invalid call id".into());
+        }
+        let fields = args.as_object_mut().ok_or("expected object")?;
+        if let Some(name) = fields.insert("op".into(), Value::String(op.into()))
+            && name.as_str() != Some(op)
+        {
+            return Err("operation mismatch".into());
+        }
+        fields.sort_keys();
+        let key = format!("{member_id}:{generation}:{call_id}");
+        let encoded = serde_json::to_vec(&args).map_err(|e| e.to_string())?;
+        if matches!(op, "recruit" | "wait" | "wake" | "retire") && encoded.len() > 16 * 1024 {
+            return Err("operation exceeds 16 KiB".into());
+        }
+        let digest = blake3::hash(&encoded).to_hex().to_string();
+        if let Some(receipt) = self.receipts.get(&key) {
+            return if receipt.digest == digest {
+                Ok(receipt.result.clone())
+            } else {
+                Err("idempotency_conflict".into())
+            };
+        }
+        if member.state != MemberState::Active {
+            return Err("stale_generation".into());
+        }
+        let action: Operation = serde_json::from_value(args).map_err(|e| e.to_string())?;
+        if member.has_unread()
+            && matches!(action, Operation::Wait { .. } | Operation::Retire { .. })
+        {
+            return Err(
+                "unread_messages: call team_member with op=inbox before waiting or retiring".into(),
+            );
+        }
+        // A read must always see current notes. Never persist a duplicate of their old bodies.
+        if let Operation::Search {
+            kind,
+            query,
+            author,
+            since_revision,
+            cursor,
+            limit,
+        } = action
+        {
+            return self.search(
+                member,
+                kind,
+                query,
+                author,
+                since_revision,
+                cursor.unwrap_or_default(),
+                limit.unwrap_or(20),
+            );
+        }
+        let revision = self.revision + 1;
+        let result = match action {
+            Operation::List {} => {
+                let members: Vec<_> = self
+                    .members
+                    .values()
+                    .map(|m| {
+                        json!({
+                            "member_id":m.id, "state":m.state, "recruited_by":m.recruited_by,
+                            "can_send":m.id != member_id && m.state.accepts_messages()
+                        })
+                    })
+                    .collect();
+                return Ok(
+                    json!({"member_id":member_id,"members":members,"signal_seq":member.signal_seq,"unread":member.has_unread()}),
+                );
+            }
+            Operation::Send { target, body } => {
+                check_board_text(&body)?;
+                if target == member_id {
+                    return Err("cannot send to self".into());
+                }
+                let peer = self.members.get_mut(&target).ok_or("unknown_member")?;
+                if !peer.state.accepts_messages() {
+                    return Err("member_unavailable".into());
+                }
+                peer.inbox.push(Message {
+                    id: revision,
+                    from: member_id.into(),
+                    body,
+                });
+                peer.signal(
+                    format!("Message #{revision} from {member_id}. Read team_member inbox."),
+                    revision,
+                );
+                json!({"message_id":revision,"from":member_id,"target":target,"state":peer.state,"signal_seq":peer.signal_seq})
+            }
+            Operation::Inbox { after_id } => {
+                let after = after_id.unwrap_or_default();
+                if after > member.read_through {
+                    return Err("after_id cannot skip unread messages".into());
+                }
+                let own = self.members.get_mut(member_id).ok_or("forbidden")?;
+                let first = own.inbox.partition_point(|m| m.id <= after);
+                let messages = own.inbox.get(first..).unwrap_or_default();
+                if let Some(last) = messages.last()
+                    && last.id > own.read_through
+                {
+                    own.read_through = last.id;
+                    self.revision = revision;
+                }
+                // Reads are replayable. Do not duplicate message bodies in receipts.
+                return Ok(json!({"messages":messages,"read_through":own.read_through,
+                    "signal_seq":own.signal_seq,"signals":own.signals}));
+            }
+            Operation::Recruit {
+                handoff,
+                context,
+                claim_key,
+            } => {
+                check_member_text(&handoff)?;
+                let inherit = match context.as_deref().unwrap_or("fresh") {
+                    "inherit" => true,
+                    "fresh" => false,
+                    _ => return Err("context must be fresh or inherit".into()),
+                };
+                let queued = self
+                    .members
+                    .values()
+                    .filter(|m| m.state == MemberState::Queued)
+                    .count();
+                if self.members.len() >= self.limits.max_members
+                    || self.attempts + queued >= self.limits.max_attempts
+                {
+                    return Err("budget_exhausted".into());
+                }
+                let id = format!("A{}", self.members.len() + 1);
+                let claim = if let Some(key) = claim_key {
+                    Some(self.post(&id, "claim".into(), Some(key), handoff.clone(), vec![])?)
+                } else {
+                    None
+                };
+                let next = Member::queued(
+                    id.clone(),
+                    Some(member_id.into()),
+                    handoff,
+                    inherit,
+                    revision,
+                );
+                self.members.insert(id.clone(), next);
+                json!({"member_id":id, "state":"queued", "revision":revision,"claim":claim})
+            }
+            Operation::Wait {
+                reason,
+                timeout_s,
+                seen_signal_seq,
+            } => {
+                check_member_text(&reason)?;
+                if !(1..=MAX_SECONDS).contains(&timeout_s) || seen_signal_seq > member.signal_seq {
+                    return Err("invalid wait timeout or signal sequence".into());
+                }
+                if seen_signal_seq < member.signal_seq {
+                    return Ok(
+                        json!({"state":"active", "signal_seq":member.signal_seq,"signals":member.signals}),
+                    );
+                }
+                let own = self.members.get_mut(member_id).ok_or("forbidden")?;
+                own.state = MemberState::Parking;
+                own.signals.clear();
+                own.wake_at = Some(now.saturating_add(timeout_s).min(self.deadline));
+                own.summary = reason;
+                json!({"state":"parking", "wake_at":own.wake_at, "revision":revision})
+            }
+            Operation::Wake {
+                target,
+                mut reason,
+                refs,
+            } => {
+                check_member_text(&reason)?;
+                check_refs(&refs)?;
+                if member_id == target {
+                    return Err("cannot wake self".into());
+                }
+                let peer = self.members.get_mut(&target).ok_or("forbidden")?;
+                if !peer.state.accepts_messages() {
+                    return Err("not_wakeable".into());
+                }
+                if !refs.is_empty() {
+                    reason.push_str(&format!(" [{}]", refs.join(", ")));
+                }
+                peer.signal(format!("{member_id}: {reason}"), revision);
+                json!({"target":target, "state":peer.state, "signal_seq":peer.signal_seq, "revision":revision})
+            }
+            Operation::Retire {
+                summary,
+                outcome,
+                refs,
+                remaining,
+            } => {
+                check_member_text(&summary)?;
+                check_refs(&refs)?;
+                if !matches!(outcome.as_str(), "completed" | "partial" | "failed")
+                    || remaining
+                        .as_ref()
+                        .is_some_and(|s| s.len() > MEMBER_TEXT_BYTES)
+                {
+                    return Err("invalid outcome or remaining work".into());
+                }
+                let own = self.members.get_mut(member_id).ok_or("forbidden")?;
+                own.state = MemberState::Retiring;
+                own.summary = summary;
+                own.outcome = outcome;
+                own.refs = refs;
+                own.remaining = remaining;
+                json!({"state":"retiring", "revision":revision})
+            }
+            Operation::Post {
+                kind,
+                body,
+                key,
+                refs,
+            } => self.post(member_id, kind, key, body, refs)?,
+            Operation::Edit {
+                note_id,
+                expected_version,
+                body,
+                refs,
+            } => {
+                check_board_text(&body)?;
+                self.revise(member_id, note_id, expected_version, |note| {
+                    note.body = body;
+                    if let Some(items) = refs {
+                        note.refs = items;
+                    }
+                })?
+            }
+            Operation::Delete {
+                note_id,
+                expected_version,
+                reason,
+            } => {
+                check_board_text(&reason)?;
+                self.revise(member_id, note_id, expected_version, |note| {
+                    note.withdraw(reason)
+                })?
+            }
+            Operation::Search { .. } => unreachable!(),
+        };
+        self.revision = revision;
+        self.receipts.insert(
+            key,
+            Receipt {
+                digest,
+                result: result.clone(),
+            },
+        );
+        Ok(result)
+    }
+
+    fn post(
+        &mut self,
+        author: &str,
+        kind: String,
+        key: Option<String>,
+        body: String,
+        refs: Vec<String>,
+    ) -> Result<Value, String> {
+        check_kind(&kind)?;
+        check_board_text(&body)?;
+        let key = key.map(|key| key.trim().to_string());
+        if key.as_ref().is_some_and(String::is_empty) {
+            return Err("invalid note key".into());
+        }
+        if kind == "claim" {
+            if key.is_none() {
+                return Err("claim requires key".into());
+            }
+            if let Some(owner) = self
+                .notes
+                .iter()
+                .find(|n| !n.deleted && n.kind == "claim" && n.key == key)
+            {
+                return Err(format!(
+                    "claim_busy: {} owns note {}",
+                    owner.author, owner.note_id
+                ));
+            }
+        }
+        let note = Note {
+            note_id: self.notes.len() as u64 + 1,
+            kind,
+            key,
+            author: author.into(),
+            last_editor: author.into(),
+            version: 1,
+            revision: self.revision + 1,
+            body,
+            refs,
+            deleted: false,
+            reason: None,
+        };
+        let result = note.receipt();
+        self.notes.push(note);
+        Ok(result)
+    }
+
+    fn revise(
+        &mut self,
+        editor: &str,
+        note_id: u64,
+        expected_version: u64,
+        change: impl FnOnce(&mut Note),
+    ) -> Result<Value, String> {
+        let note = self
+            .notes
+            .iter_mut()
+            .find(|n| n.note_id == note_id && !n.deleted)
+            .ok_or("note_not_found")?;
+        if note.version != expected_version {
+            return Err(format!(
+                "version_conflict: current version {}",
+                note.version
+            ));
+        }
+        change(note);
+        note.version += 1;
+        note.revision = self.revision + 1;
+        note.last_editor = editor.into();
+        if note.kind == "claim"
+            && note.author != editor
+            && let Some(owner) = self.members.get_mut(&note.author)
+        {
+            owner.signal(
+                format!(
+                    "{editor} changed claim #{note_id} to version {}",
+                    note.version
+                ),
+                note.revision,
+            );
+        }
+        Ok(note.receipt())
+    }
+
+    fn search(
+        &self,
+        member: &Member,
+        kind: Option<String>,
+        query: Option<String>,
+        author: Option<String>,
+        since: Option<u64>,
+        cursor: u64,
+        limit: usize,
+    ) -> Result<Value, String> {
+        if limit == 0 {
+            return Err("limit must be positive".into());
+        }
+        if let Some(name) = &kind {
+            check_kind(name)?;
+        }
+        let query = query.unwrap_or_default().to_lowercase();
+        let mut notes = Vec::new();
+        let mut next_cursor = None;
+        for note in self.notes.iter().filter(|n| {
+            n.note_id > cursor
+                && kind.as_ref().is_none_or(|k| &n.kind == k)
+                && author.as_ref().is_none_or(|a| &n.author == a)
+                && since.is_none_or(|rev| n.revision > rev)
+        }) {
+            let entry = if note.deleted {
+                if since.is_none() {
+                    continue;
+                }
+                json!({"note_id":note.note_id,"version":note.version,"revision":note.revision,"deleted":true})
+            } else {
+                if !query.is_empty()
+                    && !note.body.to_lowercase().contains(&query)
+                    && !note
+                        .key
+                        .as_ref()
+                        .is_some_and(|k| k.to_lowercase().contains(&query))
+                {
+                    continue;
+                }
+                json!(note)
+            };
+            if notes.len() == limit {
+                next_cursor = Some(note.note_id - 1);
+                break;
+            }
+            notes.push(entry);
+        }
+        Ok(json!({
+            "revision":self.revision, "notes":notes, "next_cursor":next_cursor,
+            "member_id":member.id,"state":member.state, "signal_seq":member.signal_seq,
+            "members":self.members.len(), "attempts":self.attempts, "used":self.used,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn team() -> Run {
+        Run::new(
+            "test".into(),
+            "root".into(),
+            "verify".into(),
+            Limits::default(),
+            0,
+        )
+        .unwrap()
+    }
+
+    fn call(run: &mut Run, member: &Member, id: &str, op: &str, args: Value) -> Value {
+        run.apply(&member.id, member.generation, id, op, args, 1)
+            .unwrap()
+    }
+
+    #[test]
+    fn peers_exchange_durable_mail_without_an_organizer() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        for id in ["b", "c"] {
+            call(&mut run, &a, id, "recruit", json!({"handoff":id}));
+        }
+        let b = run.dispatch(1).unwrap();
+        let c = run.dispatch(1).unwrap();
+        let roster = call(&mut run, &b, "list", "list", json!({}));
+        assert_eq!(roster.pointer("/members/2/member_id"), Some(&json!("A3")));
+        assert_eq!(roster.pointer("/members/2/can_send"), Some(&json!(true)));
+        for target in ["A2", "not-a-member"] {
+            assert!(
+                run.apply(
+                    &b.id,
+                    1,
+                    target,
+                    "send",
+                    json!({"target":target,"body":"hello"}),
+                    1
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            run.apply(
+                &b.id,
+                1,
+                "forged",
+                "send",
+                json!({"from":"A1","target":"A3","body":"!"}),
+                1
+            )
+            .is_err()
+        );
+        for i in 0..12 {
+            let args = json!({"target":"A3","body":format!("question {i}")});
+            let id = format!("m{i}");
+            let sent = call(&mut run, &b, &id, "send", args.clone());
+            assert_eq!(call(&mut run, &b, &id, "send", args), sent);
+        }
+        assert!(
+            run.apply(
+                &c.id,
+                1,
+                "exit",
+                "retire",
+                json!({"summary":"done","outcome":"completed"}),
+                1
+            )
+            .is_err()
+        );
+        assert!(
+            run.apply(&c.id, 1, "skip", "inbox", json!({"after_id":999}), 1)
+                .is_err()
+        );
+        assert_eq!(
+            call(&mut run, &a, "private", "inbox", json!({})).get("messages"),
+            Some(&json!([]))
+        );
+        // An in-flight final response cannot silently discard new mail.
+        run.complete(&c.id, 1, true, "done".into(), 1).unwrap();
+        let mut run: Run = serde_json::from_slice(&serde_json::to_vec(&run).unwrap()).unwrap();
+        let c = run.dispatch(2).unwrap();
+        assert_eq!(c.generation, 2);
+        let inbox = call(&mut run, &c, "read", "inbox", json!({}));
+        assert_eq!(inbox.get("messages").unwrap().as_array().unwrap().len(), 12);
+        assert_eq!(inbox.pointer("/messages/0/from"), Some(&json!("A2")));
+        assert_eq!(
+            inbox.pointer("/messages/11/body"),
+            Some(&json!("question 11"))
+        );
+        let cursor = inbox.get("read_through").unwrap();
+        assert_eq!(
+            call(&mut run, &c, "delta", "inbox", json!({"after_id":cursor})).get("messages"),
+            Some(&json!([]))
+        );
+        call(
+            &mut run,
+            &c,
+            "reply",
+            "send",
+            json!({"target":"A2","body":"answer"}),
+        );
+        let reply = call(&mut run, &b, "read", "inbox", json!({}));
+        assert_eq!(reply.pointer("/messages/0/body"), Some(&json!("answer")));
+        assert_eq!(reply.pointer("/messages/0/from"), Some(&json!("A3")));
+        call(
+            &mut run,
+            &c,
+            "exit",
+            "retire",
+            json!({"summary":"done","outcome":"completed"}),
+        );
+        assert!(
+            run.apply(
+                &b.id,
+                1,
+                "late",
+                "send",
+                json!({"target":"A3","body":"late"}),
+                1
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn one_slot_team_runs_three_generations_of_recruitment() {
+        let mut run = team();
+        run.limits.max_active = 1;
+        let a = run.dispatch(1).unwrap();
+        let recruit = json!({"handoff":"test", "context":"fresh", "claim_key":"tests"});
+        let receipt = call(&mut run, &a, "r", "recruit", recruit.clone());
+        assert_eq!(receipt, call(&mut run, &a, "r", "recruit", recruit));
+        assert!(
+            run.apply("A1", 1, "r", "recruit", json!({"handoff":"different"}), 1)
+                .is_err()
+        );
+        assert_eq!(run.members.len(), 2);
+        call(
+            &mut run,
+            &a,
+            "p",
+            "post",
+            json!({"kind":"contract","body":"v1"}),
+        );
+        call(
+            &mut run,
+            &a,
+            "w",
+            "wait",
+            json!({"reason":"needs tests","seen_signal_seq":0,"timeout_s":5}),
+        );
+        assert!(run.dispatch(1).is_none());
+        run.complete("A1", 1, true, String::new(), 1).unwrap();
+        let b = run.dispatch(1).unwrap();
+        call(
+            &mut run,
+            &b,
+            "r",
+            "recruit",
+            json!({"handoff":"check B", "context":"inherit"}),
+        );
+        call(
+            &mut run,
+            &b,
+            "p",
+            "post",
+            json!({"kind":"result","body":"test passed"}),
+        );
+        call(
+            &mut run,
+            &b,
+            "t",
+            "retire",
+            json!({"summary":"B done","outcome":"completed"}),
+        );
+        run.complete("A2", 1, true, String::new(), 1).unwrap();
+        let mut restored: Run = serde_json::from_slice(&serde_json::to_vec(&run).unwrap()).unwrap();
+        restored.resume(1).unwrap();
+        let c = restored.dispatch(1).unwrap();
+        assert!(c.inherit);
+        assert_eq!(c.recruited_by.as_deref(), Some("A2"));
+        let board = call(&mut restored, &c, "s", "search", json!({})).to_string();
+        assert!(!board.contains("claim") && board.contains("test passed"));
+        call(
+            &mut restored,
+            &c,
+            "e",
+            "edit",
+            json!({"note_id":2,"expected_version":1,"body":"v2"}),
+        );
+        call(
+            &mut restored,
+            &c,
+            "w",
+            "wake",
+            json!({"target":"A1","reason":"review v2"}),
+        );
+        assert!(
+            restored
+                .apply(
+                    "A3",
+                    1,
+                    "w2",
+                    "wake",
+                    json!({"target":"A2","reason":"request"}),
+                    1
+                )
+                .is_err()
+        );
+        restored
+            .complete("A3", 1, true, "verified".into(), 1)
+            .unwrap();
+        let resumed = restored.dispatch(6).unwrap();
+        assert_eq!(resumed.resume_from.as_deref(), Some(a.session_id.as_str()));
+        assert_ne!(a.session_id, resumed.session_id);
+        assert_eq!(resumed.generation, 2);
+        assert!(restored.complete("A1", 1, true, "late".into(), 6).is_err());
+        let result = call(
+            &mut restored,
+            &resumed,
+            "s",
+            "search",
+            json!({"kind":"contract"}),
+        )
+        .to_string();
+        assert!(result.contains("v2") && !result.contains("v1"));
+        restored.complete("A1", 2, true, "done".into(), 6).unwrap();
+        assert_eq!(restored.status, RunStatus::Succeeded);
+        assert_eq!(restored.attempts, 4);
+        assert!(restored.resume(7).is_err());
+    }
+
+    #[test]
+    fn signal_before_or_during_parking_is_never_lost() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        call(&mut run, &a, "r", "recruit", json!({"handoff":"parallel"}));
+        let b = run.dispatch(1).unwrap();
+        call(
+            &mut run,
+            &b,
+            "w",
+            "wake",
+            json!({"target":"A1","reason":"early"}),
+        );
+        let unread = call(
+            &mut run,
+            &a,
+            "wait1",
+            "wait",
+            json!({"reason":"blocked","seen_signal_seq":0,"timeout_s":5}),
+        );
+        assert!(unread.to_string().contains("early"));
+        call(
+            &mut run,
+            &a,
+            "wait2",
+            "wait",
+            json!({"reason":"blocked","seen_signal_seq":1,"timeout_s":5}),
+        );
+        call(
+            &mut run,
+            &b,
+            "w2",
+            "wake",
+            json!({"target":"A1","reason":"racing"}),
+        );
+        assert!(run.dispatch(1).is_none());
+        run.complete("A1", 1, true, String::new(), 1).unwrap();
+        let resumed = run.dispatch(1).unwrap();
+        assert_eq!(resumed.signal_seq, 2);
+        assert!(!run.tick(6));
+        assert!(run.dispatch(6).is_none());
+        run.stop(RunStatus::Cancelled, "user stop".into());
+        assert!(run.dispatch(7).is_none());
+        assert!(run.complete("A1", 2, true, "late".into(), 7).is_err());
+        assert!(run.resume(7).is_err());
+    }
+
+    #[test]
+    fn claims_cas_and_tombstones_survive_serialization() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        let args = json!({"kind":"claim","key":"parser/flags","body":"old text"});
+        let successes = (0..100)
+            .filter(|i| {
+                run.apply("A1", 1, &i.to_string(), "post", args.clone(), 1)
+                    .is_ok()
+            })
+            .count();
+        assert_eq!(successes, 1);
+        assert!(
+            run.apply(
+                "A1",
+                1,
+                "r",
+                "recruit",
+                json!({"handoff":"test","claim_key":"parser/flags"}),
+                1
+            )
+            .is_err()
+        );
+        assert_eq!(run.members.len(), 1);
+        call(
+            &mut run,
+            &a,
+            "e",
+            "edit",
+            json!({"note_id":1,"expected_version":1,"body":"new text"}),
+        );
+        assert!(
+            run.apply(
+                "A1",
+                1,
+                "d",
+                "delete",
+                json!({"note_id":1,"expected_version":1,"reason":"old"}),
+                1
+            )
+            .is_err()
+        );
+        call(
+            &mut run,
+            &a,
+            "d",
+            "delete",
+            json!({"note_id":1,"expected_version":2,"reason":"done"}),
+        );
+        let mut restored: Run =
+            serde_json::from_value(serde_json::to_value(&run).unwrap()).unwrap();
+        let changes = call(
+            &mut restored,
+            &a,
+            "s",
+            "search",
+            json!({"since_revision":1}),
+        )
+        .to_string();
+        assert!(changes.contains("deleted") && !changes.contains("text"));
+        assert_eq!(restored.board().get("notes"), Some(&json!([])));
+        call(&mut restored, &a, "reclaim", "post", args);
+    }
+
+    #[test]
+    fn waiting_only_team_sleeps_until_timeout_and_respects_attempt_cap() {
+        let mut run = team();
+        run.limits.max_attempts = 2;
+        let a = run.dispatch(1).unwrap();
+        let wait = json!({"reason":"pending","seen_signal_seq":0,"timeout_s":5});
+        call(&mut run, &a, "wait", "wait", wait);
+        assert!(run.resume(1).is_err());
+        run.complete("A1", 1, true, String::new(), 1).unwrap();
+        assert_eq!(run.status, RunStatus::Running);
+        assert!(run.dispatch(5).is_none());
+        let resumed = run.dispatch(6).unwrap();
+        assert_eq!(resumed.generation, 2);
+        call(
+            &mut run,
+            &resumed,
+            "wait",
+            "wait",
+            json!({"reason":"pending","seen_signal_seq":1,"timeout_s":5}),
+        );
+        run.complete("A1", 2, true, String::new(), 7).unwrap();
+        assert_eq!(run.status, RunStatus::Partial);
+        assert_eq!(run.attempts, 2);
+    }
+
+    #[test]
+    fn limits_and_deadline_close_admission_without_reusing_departed_slots() {
+        let mut run = team();
+        run.limits.max_members = 2;
+        let a = run.dispatch(1).unwrap();
+        call(&mut run, &a, "r", "recruit", json!({"handoff":"helper"}));
+        let b = run.dispatch(1).unwrap();
+        run.complete(&b.id, b.generation, true, "passed".into(), 1)
+            .unwrap();
+        let revision = run.revision;
+        assert_eq!(
+            run.apply("A1", 1, "r2", "recruit", json!({"handoff":"extra"}), 1)
+                .unwrap_err(),
+            "budget_exhausted"
+        );
+        assert!(
+            run.apply(
+                "A1",
+                1,
+                "r3",
+                "retire",
+                json!({"target":"A2","summary":"foreign", "outcome":"completed"}),
+                1
+            )
+            .is_err()
+        );
+        assert_eq!(run.revision, revision);
+        assert!(run.tick(run.deadline));
+        assert_eq!(run.status, RunStatus::Partial);
+        assert!(run.dispatch(run.deadline).is_none());
+        assert_eq!(run.members.len(), 2);
+    }
+
+    #[test]
+    fn long_board_entries_survive_edit_search_and_restore() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        let body = "核对结果\n\"路径\"\t".repeat(4096);
+        let post = json!({"kind":"result","key":"k".repeat(512),"body":body,"refs":vec!["r".repeat(256); 40]});
+        let receipt = call(&mut run, &a, "p", "post", post.clone());
+        assert_eq!(call(&mut run, &a, "p", "post", post), receipt);
+        assert_eq!(
+            run.board().pointer("/notes/0/body").and_then(Value::as_str),
+            Some(body.as_str())
+        );
+        let edited = format!("{body}复核完成");
+        call(
+            &mut run,
+            &a,
+            "e",
+            "edit",
+            json!({"note_id":1,"expected_version":1,"body":edited,"refs":vec!["证据"; 80]}),
+        );
+        for i in 0..1000 {
+            call(
+                &mut run,
+                &a,
+                &format!("p{i}"),
+                "post",
+                json!({"kind":"progress","body":"ok"}),
+            );
+        }
+        call(
+            &mut run,
+            &a,
+            "wait",
+            "wait",
+            json!({"reason":"pending","timeout_s":60,"seen_signal_seq":0}),
+        );
+        run.complete("A1", 1, true, String::new(), 1).unwrap();
+        let mut saved: Run = serde_json::from_slice(&serde_json::to_vec(&run).unwrap()).unwrap();
+        saved.resume(62).unwrap();
+        let resumed = saved.dispatch(62).unwrap();
+        let result = call(&mut saved, &resumed, "s", "search", json!({"limit":1001}));
+        assert_eq!(
+            result.get("notes").and_then(Value::as_array).unwrap().len(),
+            1001
+        );
+        assert_eq!(
+            result.pointer("/notes/0/body").and_then(Value::as_str),
+            Some(edited.as_str())
+        );
+        assert!(result.get("next_cursor").unwrap().is_null());
+        call(
+            &mut saved,
+            &resumed,
+            "d",
+            "delete",
+            json!({"note_id":1,"expected_version":2,"reason":body}),
+        );
+        assert!(!saved.board().to_string().contains("复核完成"));
+    }
+
+    #[test]
+    fn paginated_board_and_peer_revisions_invalidate_the_old_claim() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        call(
+            &mut run,
+            &a,
+            "r",
+            "recruit",
+            json!({"handoff":"helper", "claim_key":"owned-by-B"}),
+        );
+        let b = run.dispatch(1).unwrap();
+        call(
+            &mut run,
+            &a,
+            "e",
+            "edit",
+            json!({"note_id":1,"expected_version":1,"body":"revised scope"}),
+        );
+        let wake = call(
+            &mut run,
+            &b,
+            "w",
+            "wait",
+            json!({"timeout_s":10, "seen_signal_seq":0, "reason":"waiting"}),
+        );
+        assert_eq!(wake.get("signal_seq"), Some(&json!(1)));
+        assert_eq!(wake.get("state"), Some(&json!("active")));
+        for i in 0..5 {
+            call(
+                &mut run,
+                &a,
+                &format!("n{i}"),
+                "post",
+                json!({"kind":"finding","body":"x".repeat(20_000)}),
+            );
+        }
+        let page = call(
+            &mut run,
+            &b,
+            "s",
+            "search",
+            json!({"kind":"finding","author":"A1","limit":2}),
+        );
+        assert_eq!(page.get("notes").unwrap().as_array().unwrap().len(), 2);
+        let cursor = page.get("next_cursor").unwrap().as_u64().unwrap();
+        let rest = call(
+            &mut run,
+            &b,
+            "s2",
+            "search",
+            json!({"kind":"finding","cursor":cursor}),
+        );
+        let count = |v: &Value| v.get("notes").unwrap().as_array().unwrap().len();
+        assert_eq!(count(&page) + count(&rest), 5);
+        assert!(rest.get("next_cursor").unwrap().is_null());
+    }
+}

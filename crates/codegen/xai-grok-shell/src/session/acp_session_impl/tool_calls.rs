@@ -425,6 +425,21 @@ impl SessionActor {
             tracing::Span::current().record("model_id", model);
         }
         let mut final_result: Option<ToolLoop> = None;
+        if let Some(member) = &self.tool_context.team_member {
+            if tool_calls.len() > 1 && tool_calls.iter().any(|c| c.function.name == "team_member") {
+                for call in tool_calls {
+                    self.chat_state_handle
+                        .push_tool_result(ConversationItem::tool_result(
+                            call.id,
+                            "Call team_member alone, in a separate turn.",
+                        ));
+                }
+                return Ok(ToolLoop::Continue);
+            }
+            if tool_calls.iter().any(|c| c.function.name == "team_member") {
+                member.snapshot(&self.chat_state_handle.get_conversation().await);
+            }
+        }
         let mut deferred_followups: Vec<ConversationItem> = Vec::new();
         let tool_calls = self.reject_excess_media_gen_calls(tool_calls).await?;
         if !tool_calls.is_empty() {
@@ -1818,6 +1833,17 @@ impl SessionActor {
                     coercion_note = None;
                 }
             }
+        }
+        if let Some(member) = &self.tool_context.team_member
+            && !member.allows(&tool_input)
+        {
+            self.handle_tool_not_executed(
+                &call.id,
+                &tool_call_id,
+                "Tool or path outside this SMAT member's permissions".into(),
+            )
+            .await?;
+            return Ok(Err(ToolLoop::Continue));
         }
         let access_kind = access_kind_for_resolved_tool(&resolved_tool_name, &tool_input);
         let plan_gate = plan_mode_edit_gate(&self.plan_mode.lock(), &tool_input, &access_kind);

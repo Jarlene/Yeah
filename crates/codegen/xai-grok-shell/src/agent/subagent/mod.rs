@@ -182,6 +182,7 @@ impl RunShellChildHarnessConfig {
 /// Avoids passing `&MvpAgent` (which would require the coordinator to know about the full agent struct).
 /// Built by `MvpAgent::build_subagent_spawn_context()`.
 pub(crate) struct SubagentSpawnContext {
+    pub(crate) smat: Option<std::sync::Arc<crate::session::smat::Host>>,
     /// Parent's LSP runtime, inherited via ToolContext, same as fs/terminal.
     pub lsp: Option<std::sync::Arc<dyn xai_grok_tools::implementations::lsp::LspBackend>>,
     /// Root session's process scope, inherited so the subagent's own child processes are reaped when the parent session closes. It is the root's, not an intermediate parent's.

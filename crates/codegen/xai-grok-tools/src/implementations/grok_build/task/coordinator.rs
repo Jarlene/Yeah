@@ -441,7 +441,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                     .filter(|child| {
                         self.graph
                             .is_reachable_from(&child.request.id, &request.parent_session_id)
-                            && !child.request.owner.is_workflow()
+                            && !child.request.owner.is_private()
                     })
                     .map(active_summary)
                     .collect();
@@ -902,7 +902,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         let handle_only = request.run_in_background || spawn_reply.is_none();
         let agent_address = agent_address.or_else(|| {
             xai_message_delivery_core::mint_child_address(
-                request.owner.is_workflow(),
+                request.owner.is_private(),
                 uuid::Uuid::new_v4().as_u128(),
             )
         });
@@ -924,7 +924,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         let identity = super::agent_message_sender::AgentMessageSender::mint_for_child(
             self.agent_message_sender_factory.as_ref(),
             &id,
-            !request.owner.is_workflow() && self.runner.supports_agent_message_sender(),
+            !request.owner.is_private() && self.runner.supports_agent_message_sender(),
         );
         let attempt_id = identity.attempt_id;
         let generation = identity.generation;
@@ -1264,7 +1264,10 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             effective_model_id,
             agent_address,
             spawner_session_id,
-            wake_eligible: !explicitly_killed && !was_cancelled && !output.result.cancelled,
+            wake_eligible: !request.owner.is_smat()
+                && !explicitly_killed
+                && !was_cancelled
+                && !output.result.cancelled,
             result: output.result.clone(),
         };
         let snapshot = completed_snapshot(&completed, None);
@@ -1768,9 +1771,29 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         }
     }
 
-    /// `None` (an unbound backend) matches every child.
+    // The host owns private member sessions, including queued and terminal ones.
+    // Ordinary query, inspect and kill_task cannot address a member by physical ID.
     fn is_reachable_from_session(&self, child_id: &str, session_id: Option<&str>) -> bool {
         session_id.is_none_or(|id| self.graph.is_reachable_from(child_id, id))
+            && !self.is_smat_session(child_id)
+    }
+
+    fn is_smat_session(&self, id: &str) -> bool {
+        self.active
+            .get(id)
+            .is_some_and(|c| c.request.owner.is_smat())
+            || self
+                .pending
+                .get(id)
+                .is_some_and(|c| c.request.owner.is_smat())
+            || self
+                .completed
+                .get(id)
+                .is_some_and(|c| c.request.owner.is_smat())
+            || self
+                .queued
+                .iter()
+                .any(|c| c.request.id == id && c.request.owner.is_smat())
     }
 
     pub(super) fn active_child_for_session(

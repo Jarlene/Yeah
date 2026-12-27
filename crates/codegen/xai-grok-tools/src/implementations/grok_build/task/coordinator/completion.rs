@@ -22,7 +22,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         let target = if request.surface_completion {
             // Only direct workflow children skip: nested ones inherit workflow
             // ownership at reparent yet still owe their spawner a reminder.
-            if request.owner.is_workflow() {
+            if request.owner.is_private() {
                 return;
             }
             Some(request.parent_session_id.as_str())

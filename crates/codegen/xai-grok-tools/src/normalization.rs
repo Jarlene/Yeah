@@ -112,6 +112,8 @@ pub fn canonical_input(input: &ToolInput) -> Option<serde_json::Value> {
         | ToolInput::ExitPlanMode(_)
         | ToolInput::AskUserQuestion(_)
         | ToolInput::SendSubagentMessage(_)
+        | ToolInput::TeamMember(_)
+        | ToolInput::TeamBoard(_)
         | ToolInput::SendFeedback(_)
         | ToolInput::Desktop(_)
         | ToolInput::Lsp(_)

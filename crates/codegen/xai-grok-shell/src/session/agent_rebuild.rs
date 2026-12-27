@@ -91,6 +91,7 @@ impl MemoryV2AccessSlot {
 /// See module docs for the invariant: this is the only construction site for `Agent` in the shell crate.
 /// Cloning is intentionally not derived; the spec lives behind an [`Arc`] and is shared by cloning that `Arc`.
 pub(crate) struct AgentRebuildSpec {
+    pub team_client: Option<xai_grok_tools::implementations::grok_build::smat::TeamClient>,
     pub working_directory: PathBuf,
     pub terminal_backend: Arc<dyn TerminalBackend>,
     pub fs_backend: Arc<dyn AsyncFileSystem>,
@@ -282,6 +283,7 @@ impl AgentRebuildSpec {
             api_key_provider,
             attribution_callback,
             tool_params_json,
+            team_client,
             subagent_event_tx,
             subagent_coordinator_sender,
             agent_message_sender,
@@ -357,6 +359,7 @@ impl AgentRebuildSpec {
         .with_fs(fs_backend.clone())
         .with_mcp_file_input_preparation()
         .with_subagents_enabled(*subagents_enabled)
+        .with_smat_tools(team_client.as_ref().map(|client| client.allowed.clone()))
         .with_subagent_toggle(subagent_toggle.clone())
         .with_background_workflows_enabled(*background_workflows_enabled)
         .with_task_model_slugs(presentation.model_slugs.clone())
@@ -425,6 +428,9 @@ impl AgentRebuildSpec {
         agent
             .tool_bridge()
             .update_resources_with(|resources| {
+                if let Some(client) = team_client {
+                    resources.insert(client.clone());
+                }
                 resources
                     .insert(
                         TaskModelValidator::new(move |requested| {
@@ -567,6 +573,7 @@ pub(crate) fn test_rebuild_spec_default() -> Arc<AgentRebuildSpec> {
         attribution_callback: None,
         tool_params_json: ResolvedToolParamsJson::default(),
         subagent_event_tx: None,
+        team_client: None,
         subagent_coordinator_sender: None,
         agent_message_sender: None,
         monitor_event_buffer: None,

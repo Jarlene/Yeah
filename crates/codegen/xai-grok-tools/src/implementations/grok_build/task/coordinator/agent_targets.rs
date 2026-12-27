@@ -22,7 +22,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             return Err(ActiveAgentMessageOutcome::NotActiveOrFinalizing);
         };
         if child.request.id != child.child_session_id
-            || child.request.owner.is_workflow()
+            || child.request.owner.is_private()
             || child.child_session_id != holder.session_id()
             || child.attempt_id != *holder.attempt_id()
             || child.generation != holder.generation()
@@ -91,7 +91,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             | ActiveMessageTarget::Parent => None,
         };
         if completed_target
-            .is_some_and(|child| !child.request.owner.is_workflow() && !child.wake_eligible)
+            .is_some_and(|child| !child.request.owner.is_private() && !child.wake_eligible)
         {
             return failed(ActiveAgentMessageOutcome::NotActiveOrFinalizing);
         }
@@ -117,7 +117,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                     .active_child_for_session(spawner)
                     .map(|child| child.request.id.clone());
                 match child_id.as_deref().and_then(|id| self.active.get(id)) {
-                    Some(child) if child.request.owner.is_workflow() => {
+                    Some(child) if child.request.owner.is_private() => {
                         failed(ActiveAgentMessageOutcome::NotFoundOrNotOwned)
                     }
                     Some(child)
@@ -183,19 +183,19 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         id: &str,
         resolved_target: Option<&super::agent_quotas::TargetIncarnationKey>,
     ) -> ResolvedSend {
-        let workflow = self
+        let private = self
             .active
             .get(id)
-            .is_some_and(|child| child.request.owner.is_workflow())
+            .is_some_and(|child| child.request.owner.is_private())
             || self
                 .pending
                 .get(id)
-                .is_some_and(|child| child.request.owner.is_workflow())
+                .is_some_and(|child| child.request.owner.is_private())
             || self
                 .completed
                 .get(id)
-                .is_some_and(|child| child.request.owner.is_workflow());
-        if workflow {
+                .is_some_and(|child| child.request.owner.is_private());
+        if private {
             return ResolvedSend::Fail(ActiveAgentMessageOutcome::NotFoundOrNotOwned);
         }
         if self

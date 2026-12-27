@@ -1398,6 +1398,56 @@ async fn duplicate_subagent_id_is_rejected_without_replacing_live_child() {
     harness.actor.abort();
 }
 
+#[tokio::test(start_paused = true)]
+async fn smat_sessions_are_private_and_obey_admission_and_stop() {
+    let mut harness = harness_with_config(false, limited(1, LimitBehavior::Queue));
+    let start = |id: &str| {
+        let mut req = request(id, false);
+        req.owner = SubagentOwner::Smat {
+            run_id: "r1".into(),
+            member_id: id.into(),
+            generation: 1,
+        };
+        let token = req.cancel_token.clone();
+        let backend = harness.backend.clone();
+        (
+            token,
+            tokio::spawn(async move { backend.spawn(req, None).await }),
+        )
+    };
+    let (_, first) = start("a1");
+    assert_eq!(harness.started.recv().await.as_deref(), Some("a1"));
+    assert!(harness.wake_runs.recv().await.unwrap().6.is_none());
+    let (cancel, second) = start("a2");
+    await_queued(&harness.backend, 1).await;
+    for id in ["a1", "a2"] {
+        assert!(harness.backend.query(id, false, None).await.is_none());
+        assert!(harness.backend.inspect(id).await.is_none());
+        assert!(matches!(
+            harness.backend.cancel(id).await,
+            SubagentCancelOutcome::NotFound
+        ));
+    }
+    assert!(harness.backend.list_running("parent").await.is_empty());
+    let mut bypass = request("resume-peer", false);
+    bypass.resume_from = Some("a1".into());
+    let denied = harness.backend.spawn(bypass, None).await.unwrap();
+    assert_eq!(denied.error.as_deref(), Some("private team session"));
+    cancel.cancel();
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        assert!(second.await.unwrap().unwrap().cancelled);
+        assert!(matches!(
+            parent_backend(&harness).cancel_parent_session().await,
+            SubagentCancelOutcome::Cancelled
+        ));
+        assert!(first.await.unwrap().unwrap().cancelled);
+    })
+    .await
+    .expect("team stop must drain queued and active members");
+    assert!(harness.started.try_recv().is_err());
+    harness.actor.abort();
+}
+
 #[tokio::test]
 async fn external_cancel_token_cancels_live_child() {
     let mut harness = harness(false, std::time::Duration::from_secs(60));

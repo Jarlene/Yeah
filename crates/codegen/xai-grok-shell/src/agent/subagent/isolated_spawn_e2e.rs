@@ -33,6 +33,7 @@ fn test_gateway_with_receiver() -> (
 fn spawn_ctx(parent_cwd: PathBuf) -> SubagentSpawnContext {
     let (tx, _rx) = mpsc::unbounded_channel();
     SubagentSpawnContext {
+        smat: None,
         lsp: None,
         process_scope: None,
         parent_max_turns: None,

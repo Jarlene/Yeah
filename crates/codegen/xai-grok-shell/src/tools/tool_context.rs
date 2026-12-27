@@ -185,6 +185,8 @@ pub(crate) fn subagent_foreground_wait(
 /// Session-level context. NOT used for tool execution (bridge handles that).
 #[derive(Clone)]
 pub struct ToolContext {
+    pub(crate) smat: Option<Arc<crate::session::smat::Host>>,
+    pub(crate) team_member: Option<crate::session::smat::Activation>,
     pub gateway: Option<GatewaySender>,
     pub session_id: Option<acp::SessionId>,
     pub fs: AsyncFsWrapper,
@@ -330,6 +332,8 @@ impl ToolContext {
             hunk_tracking_enabled: true,
             prompt_index: Arc::new(tokio::sync::Mutex::new(0)),
             active_message_parent_prompt_index: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            smat: None,
+            team_member: None,
             subagent_depth: 0,
             subagent_event_tx: None,
             subagent_coordinator_sender: None,
@@ -426,6 +430,8 @@ mod tests {
                 active_message_parent_prompt_index: Arc::new(std::sync::atomic::AtomicUsize::new(
                     0,
                 )),
+                smat: None,
+                team_member: None,
                 subagent_depth: 0,
                 subagent_event_tx: None,
                 subagent_coordinator_sender: None,
