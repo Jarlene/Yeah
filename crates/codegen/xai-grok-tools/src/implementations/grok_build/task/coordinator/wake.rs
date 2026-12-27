@@ -64,11 +64,13 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             let _ = ingress.request.respond_to.send(outcome);
             return;
         }
-        if self.completed.get(&subagent_id).is_some_and(|completed| {
-            !completed
-                .terminal_published
-                .load(std::sync::atomic::Ordering::Acquire)
-        }) {
+        if self.pending_wakes.contains_key(&subagent_id)
+            || self.completed.get(&subagent_id).is_some_and(|completed| {
+                !completed
+                    .terminal_published
+                    .load(std::sync::atomic::Ordering::Acquire)
+            })
+        {
             self.pending_wakes
                 .entry(subagent_id)
                 .or_default()
@@ -192,6 +194,21 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                 );
             }
             AdmissionDecision::Enqueue => {
+                // A child awaiting this admission cannot release the only slot in its
+                // own session. Refuse without displacing the target's completed state.
+                if self.admission.max_concurrent() == 1
+                    && let ActiveMessageSenderContext::GrantedChild { holder } =
+                        &parked.sender_context
+                    && self
+                        .active
+                        .get(holder.agent_id().as_str())
+                        .is_some_and(|sender| {
+                            sender.request.parent_session_id == wake_request.parent_session_id
+                        })
+                {
+                    parked.reply(ActiveAgentMessageOutcome::NotActiveOrFinalizing);
+                    return;
+                }
                 self.notify_limit(
                     &wake_request,
                     SubagentLimitDecision::QueuedAtConcurrentLimit {
@@ -238,6 +255,9 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         let retained_age_floor = self
             .next_completion_age
             .saturating_sub(MAX_COMPLETED_ENTRIES as u64);
+        if !displaced.completed.wake_eligible || age < retained_age_floor {
+            self.runner.release_idle(&id);
+        }
         if age < retained_age_floor {
             self.graph.remove(&id);
             self.clear_target_incarnation(&id);

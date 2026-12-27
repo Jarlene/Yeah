@@ -635,6 +635,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                 break;
             };
             self.completed.remove(&id);
+            self.runner.release_idle(&id);
             self.reject_pending_wakes_for_id(&id);
             self.graph.remove(&id);
             self.clear_target_incarnation(&id);
@@ -642,12 +643,20 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
     }
 
     fn handle_terminal_published(&mut self, subagent_id: String) {
-        let is_blocked = self.completed.get(&subagent_id).is_some_and(|completed| {
-            let parent_session_id = &completed.request.parent_session_id;
-            self.spawn_blocked_sessions.contains(parent_session_id)
-                || self.teardown_drains.contains_key(parent_session_id)
-        });
-        if is_blocked {
+        // A previous turn's callback may be received during a later turn.
+        let Some(completed) = self.completed.get(&subagent_id) else {
+            return;
+        };
+        if !completed
+            .terminal_published
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
+        let parent_session_id = &completed.request.parent_session_id;
+        if self.spawn_blocked_sessions.contains(parent_session_id)
+            || self.teardown_drains.contains_key(parent_session_id)
+        {
             self.reject_pending_wakes_for_id(&subagent_id);
             return;
         }
@@ -683,9 +692,11 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             .pending_wakes
             .keys()
             .filter(|subagent_id| {
-                self.completed.get(*subagent_id).is_some_and(|completed| {
-                    completed.request.parent_session_id == parent_session_id
-                })
+                self.completed
+                    .get(*subagent_id)
+                    .map(|c| &c.request)
+                    .or_else(|| self.active.get(*subagent_id).map(|c| &c.request))
+                    .is_some_and(|request| request.parent_session_id == parent_session_id)
             })
             .cloned()
             .collect();
@@ -1148,6 +1159,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             ChildRecord::Active(child) => (child.cancellation.is_cancelled(), child.disposition),
         };
         if let Some(mut displaced) = record.take_failed_pre_start_wake(output.result.success) {
+            self.reject_pending_wakes_for_id(id);
             tracing::warn!(
                 subagent_id = %id,
                 error = ?output.result.error,
@@ -1184,7 +1196,10 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             );
         }
         self.clear_message_sender_attempt(id, &record);
-        self.complete_target_incarnation(id);
+        // A queued follow-up still holds sender/target permits until the next prompt starts.
+        if !self.pending_wakes.contains_key(id) {
+            self.complete_target_incarnation(id);
+        }
         let (
             started_at,
             child_session_id,
@@ -1289,6 +1304,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             should_surface,
         };
         let finished_session = completed.child_session_id.clone();
+        let release_idle = !completed.wake_eligible || request.owner.is_workflow();
         self.completed.insert(id.to_owned(), completed);
         self.completed_order.push_back(id.to_owned());
         self.purge_completions_for_spawner(&finished_session);
@@ -1310,6 +1326,10 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                 let _ = published_tx.send(published_id);
             }),
         );
+        if release_idle {
+            self.runner.release_idle(id);
+            self.reject_pending_wakes_for_id(id);
+        }
         if let Some(run_id) = workflow_run_id {
             self.resolve_workflow_cancel_waiters(&run_id);
         }
@@ -1343,10 +1363,14 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         if self.remove_queued(|request| request.id == id) > 0 {
             return SubagentCancelOutcome::Cancelled;
         }
-        if let Some(child) = self.completed.get(id) {
-            return SubagentCancelOutcome::AlreadyFinished {
-                status: child.result.status().to_owned(),
-            };
+        if let Some(child) = self.completed.get_mut(id) {
+            let status = child.result.status().to_owned();
+            if explicit {
+                child.wake_eligible = false;
+                self.runner.release_idle(id);
+                self.reject_pending_wakes_for_id(id);
+            }
+            return SubagentCancelOutcome::AlreadyFinished { status };
         }
         SubagentCancelOutcome::NotFound
     }
@@ -1431,7 +1455,16 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         handed_off
     }
 
+    fn release_idle_for_session(&self, parent_session_id: &str) {
+        for (id, child) in &self.completed {
+            if child.request.parent_session_id == parent_session_id && child.wake_eligible {
+                self.runner.release_idle(id);
+            }
+        }
+    }
+
     fn teardown_session_children(&mut self, parent_session_id: &str) {
+        self.release_idle_for_session(parent_session_id);
         let mut cancelled = self.reject_pending_wakes_for_session(parent_session_id);
         for child in self.active.values_mut() {
             if child.request.parent_session_id == parent_session_id {
@@ -1535,6 +1568,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         let Some(parent_session_id) = parent_session_id else {
             return SubagentCancelOutcome::NotFound;
         };
+        self.release_idle_for_session(parent_session_id);
         self.spawn_blocked_sessions
             .insert(parent_session_id.to_owned());
         for child in self.active.values_mut() {

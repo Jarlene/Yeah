@@ -56,6 +56,14 @@ pub struct AgentMessageSender {
 }
 
 impl AgentMessageSender {
+    /// A resident child can replace its grant only with a fresh activation of the same session.
+    pub fn is_new_attempt_for(&self, session_id: &str, previous: &Self) -> bool {
+        self.holder.session_id() == session_id
+            && self.holder.agent_id() == previous.holder.agent_id()
+            && self.holder.attempt_id() != previous.holder.attempt_id()
+            && self.holder.generation() != previous.holder.generation()
+    }
+
     pub(crate) fn mint_for_child(
         factory: Option<&AgentMessageSenderFactory>,
         child_id: &str,

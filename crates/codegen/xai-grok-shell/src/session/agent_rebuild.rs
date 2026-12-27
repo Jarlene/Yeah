@@ -146,7 +146,7 @@ pub(crate) struct AgentRebuildSpec {
     pub subagent_coordinator_sender: Option<
         xai_grok_tools::implementations::grok_build::task::backend::SubagentCoordinatorSender,
     >,
-    pub agent_message_sender: Option<AgentMessageSender>,
+    pub agent_message_sender: Option<parking_lot::Mutex<AgentMessageSender>>,
     pub monitor_event_buffer: Option<MonitorEventBuffer>,
     pub user_question_tx: UnboundedSender<UserQuestionRequest>,
     pub subagent_depth: u32,
@@ -166,6 +166,37 @@ pub(crate) struct AgentRebuildSpec {
         Option<xai_grok_tools::implementations::grok_build::scheduler::types::SchedulerHandle>,
 }
 impl AgentRebuildSpec {
+    /// Keep the live bridge and future rebuilds on the same attempt. Already issued
+    /// sender clones retain their old, coordinator-invalidated grant.
+    pub(crate) async fn refresh_subagent_sender(
+        &self,
+        bridge: &xai_grok_tools::bridge::ToolBridge,
+        sender: Option<AgentMessageSender>,
+    ) -> bool {
+        use xai_grok_tools::implementations::grok_build::task::types::AgentMessageSenderResource;
+
+        if self.prompt_audience != PromptAudience::Subagent {
+            return false;
+        }
+        match (&self.agent_message_sender, sender) {
+            (None, None) => true,
+            (Some(slot), Some(sender)) if self.active_agent_messages_enabled => {
+                let resources = bridge.shared_resources().await;
+                let mut resources = resources.lock().await;
+                let mut previous = slot.lock();
+                if resources.get::<AgentMessageSenderResource>().is_none()
+                    || !sender.is_new_attempt_for(&self.session_id_str, &previous)
+                {
+                    return false;
+                }
+                *previous = sender.clone();
+                resources.insert(AgentMessageSenderResource(sender));
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// This is the canonical construction path; see module docs for the invariant.
     #[deny(unused_variables)]
     pub(crate) async fn build_agent(
@@ -436,9 +467,9 @@ impl AgentRebuildSpec {
                     resources.insert(SessionIdResource(session_id_str.clone()));
                     resources.insert(SubagentEventSender(event_tx));
                     if active_agent_messages_enabled
-                        && let Some(sender) = agent_message_sender.clone()
+                        && let Some(sender) = agent_message_sender
                     {
-                        resources.insert(AgentMessageSenderResource(sender));
+                        resources.insert(AgentMessageSenderResource(sender.lock().clone()));
                     }
                     resources
                         .insert(

@@ -328,7 +328,10 @@ pub(super) async fn capture_and_fold_one_turn_usage(
     let (by_model, incomplete, output_tokens, total_tokens) =
         match super::handle_request::child_actor_query(
             "session_usage",
-            input.child_handle.chat_state_handle.try_get_session_usage(),
+            input
+                .child_handle
+                .chat_state_handle
+                .try_get_subagent_usage(),
             Err(()),
         )
         .await

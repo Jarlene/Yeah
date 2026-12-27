@@ -9,6 +9,22 @@ use tokio::sync::oneshot;
 const CHILD_ID: &str = "019b0000-0000-7000-8000-000000000001";
 
 #[tokio::test]
+async fn idle_handles_follow_session_and_explicit_kill_scope() {
+    let (mut c, _tx, admissions, _) = fixture();
+    for id in ["first", "second", "third"] {
+        insert_child(&mut c, admissions.clone(), id, id);
+        finish_child(&mut c, id);
+        assert_eq!(c.session_running_count(id), 0);
+    }
+    assert!(c.runner.released.borrow().is_empty());
+    c.cancel_one("first", Some("other"), true);
+    c.cancel_one("first", Some("first"), true);
+    c.cancel_parent_session(Some("second"));
+    c.teardown_session_children("third");
+    assert_eq!(*c.runner.released.borrow(), ["first", "second", "third"]);
+}
+
+#[tokio::test]
 async fn outer_ancestor_wakes_completed_descendant_by_raw_id_and_address() {
     for use_address in [false, true] {
         let (mut coordinator, command_tx, admission_tx, _admissions) = fixture();
@@ -103,6 +119,7 @@ async fn evicted_unpublished_completion_refuses_parked_wake() {
         ActiveAgentMessageOutcome::NotActiveOrFinalizing
     );
     assert!(!coordinator.completed.contains_key("evicted"));
+    assert_eq!(*coordinator.runner.released.borrow(), ["evicted"]);
     assert!(!coordinator.pending_wakes.contains_key("evicted"));
 }
 

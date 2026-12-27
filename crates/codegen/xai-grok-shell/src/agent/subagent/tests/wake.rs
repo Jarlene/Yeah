@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone)]
 struct RunShellChildTestRunner {
+    idle: super::super::residency::IdleSessions,
     contexts: std::sync::Arc<parking_lot::Mutex<std::collections::VecDeque<SubagentSpawnContext>>>,
     complete_first: std::sync::Arc<std::sync::atomic::AtomicBool>,
     gateway: GatewaySender,
@@ -14,6 +15,7 @@ impl RunShellChildTestRunner {
         gateway: GatewaySender,
     ) -> Self {
         Self {
+            idle: super::super::residency::IdleSessions::new(1),
             contexts: std::sync::Arc::new(parking_lot::Mutex::new(contexts.into_iter().collect())),
             complete_first: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(complete_first)),
             gateway,
@@ -68,7 +70,10 @@ impl xai_grok_tools::implementations::grok_build::task::coordinator::ChildRunner
         let ctx = self.contexts.lock().pop_front().expect("run context");
         let gateway = self.gateway.clone();
         let completion_data = ShellCompletionData::from_context(&ctx, run.attempt_id.clone(), None);
-        Box::pin(async move { run_shell_child(run, ctx, completion_data, gateway, None).await })
+        let idle = self.idle.clone();
+        Box::pin(
+            async move { run_shell_child(run, ctx, completion_data, gateway, None, idle).await },
+        )
     }
 
     fn validate_type(
@@ -90,6 +95,14 @@ impl xai_grok_tools::implementations::grok_build::task::coordinator::ChildRunner
 
     fn supports_wake(&self) -> bool {
         true
+    }
+
+    fn supports_agent_message_sender(&self) -> bool {
+        true
+    }
+
+    fn release_idle(&self, id: &str) {
+        self.idle.release(id);
     }
 
     fn on_completed(
@@ -681,6 +694,74 @@ async fn ordinary_spawn_binds_the_child_workspace_session_before_its_first_turn(
             usage_ack.abort();
         })
         .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn wake_reuses_idle_actor_then_restores_after_eviction() {
+    use xai_grok_tools::implementations::grok_build::task::backend::{
+        ChannelBackend, SubagentBackend,
+    };
+    use xai_grok_tools::implementations::grok_build::task::coordinator::{
+        CoordinatorConfig, SubagentCoordinator,
+    };
+    tokio::task::LocalSet::new().run_until(async {
+        let temp = tempfile::tempdir().unwrap();
+        let server = xai_grok_test_support::MockInferenceServer::start().await.unwrap();
+        let (parent, rx) = mpsc::unbounded_channel();
+        let usage_ack = tokio::task::spawn_local(acknowledge_parent_usage(rx));
+        let (gateway, _gateway_rx) = test_gateway_with_receiver();
+        let id = uuid::Uuid::now_v7().to_string();
+        let other = uuid::Uuid::now_v7().to_string();
+        let contexts = [&id, &id, &other, &id].map(|target| {
+            let mut ctx = ctx_with_toggle(HashMap::new());
+            configure_completion_harness(&mut ctx, &server,
+                RunShellChildHarnessConfig::new(temp.path().join(target), InitialAttemptBehavior::Normal));
+            ctx.active_agent_messages_enabled = crate::agent::config::Feature::ActiveAgentMessages
+                .resolve(Default::default())
+                .value;
+            ctx.parent_cmd_tx = Some(parent.clone());
+            ctx.parent_cwd = temp.path().to_path_buf();
+            ctx
+        });
+        let runner = RunShellChildTestRunner::new(contexts, false, gateway);
+        let idle = runner.idle.clone();
+        let (tx, rx) = SubagentCoordinator::<RunShellChildTestRunner>::channel();
+        let coordinator = tokio::task::spawn_local(
+            SubagentCoordinator::from_channel(rx, runner, CoordinatorConfig::default()).run());
+        let backend = ChannelBackend::for_coordinator_session(tx, "setup-parent");
+        server.set_response("first answer");
+        let first = backend.spawn(auto_wake_test_request(&id), None).await.unwrap();
+        assert!(first.success, "{:?}", first.error);
+        let cmd = idle.command_sender(&id).expect("session remains resident");
+        for (answer, prior) in [("warm answer", "first answer"), ("cold answer", "warm answer")] {
+            server.set_response(answer);
+            let offset = server.request_bodies().len();
+            let response = backend.send_active_message(
+                ActiveAgentMessageRequest::try_new(&id, "continue").unwrap()).await;
+            assert!(matches!(response, ActiveAgentMessageOutcome::Accepted { .. }), "{response:?}");
+            let done = backend.query(&id, true, Some(10_000)).await.unwrap();
+            assert!(matches!(done.status, SubagentSnapshotStatus::Completed { ref output, .. } if output == answer), "{done:?}");
+            let next = idle.command_sender(&id).unwrap();
+            assert!(server.request_bodies().iter().skip(offset).any(|body| {
+                let input = body.to_string();
+                input.contains(prior) && input.contains("continue")
+            }), "follow-up request must contain the prior answer and new prompt");
+            if answer == "warm answer" {
+                assert!(cmd.same_channel(&next), "same actor must handle the follow-up");
+                assert!(backend.spawn(auto_wake_test_request(&other), None).await.unwrap().success);
+                assert!(idle.command_sender(&id).is_none());
+                assert!(idle.command_sender(&other).is_some());
+            } else {
+                assert!(!cmd.same_channel(&next));
+                assert!(cmd.is_closed());
+            }
+        }
+        backend.cancel_parent_session().await;
+        assert!(idle.command_sender(&id).is_none());
+        drop(backend);
+        tokio::time::timeout(std::time::Duration::from_secs(10), coordinator).await.unwrap().unwrap();
+        usage_ack.abort();
+    }).await;
 }
 
 #[tokio::test(flavor = "current_thread")]

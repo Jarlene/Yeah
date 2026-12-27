@@ -368,6 +368,18 @@ impl ChatStateActor {
             ChatStateCommand::GetSessionUsage { reply } => {
                 let _ = reply.send(self.state.session_usage.clone());
             }
+            ChatStateCommand::ResetSubagentUsage { reply } => {
+                self.state.subagent_usage = Some(Box::default());
+                let _ = reply.send(());
+            }
+            ChatStateCommand::GetSubagentUsage { reply } => {
+                let usage = self
+                    .state
+                    .subagent_usage
+                    .as_deref()
+                    .unwrap_or(&self.state.session_usage);
+                let _ = reply.send(usage.clone());
+            }
             ChatStateCommand::GetEstimatedTotalTokens { reply } => {
                 let _ =
                     reply.send(self.state.total_tokens + self.state.estimated_tokens_since_model);

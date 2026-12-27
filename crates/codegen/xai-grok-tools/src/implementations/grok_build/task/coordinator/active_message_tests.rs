@@ -63,7 +63,10 @@ impl ChildControl for TestControl {
     fn cancel(&self) {}
 }
 
-pub(in crate::implementations::grok_build::task::coordinator) struct TestRunner;
+#[derive(Default)]
+pub(in crate::implementations::grok_build::task::coordinator) struct TestRunner {
+    pub(in super::super) released: std::cell::RefCell<Vec<String>>,
+}
 
 struct PanickingRunner {
     admissions: mpsc::UnboundedSender<AdmissionCall>,
@@ -156,6 +159,10 @@ impl ChildRunner for TestRunner {
         true
     }
 
+    fn release_idle(&self, id: &str) {
+        self.released.borrow_mut().push(id.to_owned());
+    }
+
     fn resolve_root(
         &self,
         agent_id: &xai_message_delivery_core::AgentId,
@@ -187,7 +194,7 @@ fn fixture_with_capacity(
     let (command_tx, command_rx) =
         SubagentCoordinatorReceiver::with_capacity(active_message_capacity);
     let (admission_tx, admissions) = mpsc::unbounded_channel();
-    let coordinator = SubagentCoordinator::from_channel(command_rx, TestRunner, config);
+    let coordinator = SubagentCoordinator::from_channel(command_rx, TestRunner::default(), config);
     (coordinator, command_tx, admission_tx, admissions)
 }
 

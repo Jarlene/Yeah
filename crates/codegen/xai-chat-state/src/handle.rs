@@ -503,6 +503,25 @@ impl ChatStateHandle {
         .ok_or(())
     }
 
+    /// Start a new child attempt after its prior bill has been folded into the parent.
+    /// The live session ledger must remain cumulative for usage-file persistence.
+    pub async fn reset_subagent_usage(&self) -> bool {
+        self.query("ResetSubagentUsage", |reply| {
+            ChatStateCommand::ResetSubagentUsage { reply }
+        })
+        .await
+        .is_some()
+    }
+
+    /// The first attempt covers the full session. Later attempts include only new calls.
+    pub async fn try_get_subagent_usage(&self) -> Result<crate::usage::UsageLedger, ()> {
+        self.query("GetSubagentUsage", |reply| {
+            ChatStateCommand::GetSubagentUsage { reply }
+        })
+        .await
+        .ok_or(())
+    }
+
     /// `total_tokens` plus bytes/4 estimate of tool results pushed since the
     /// last model response. Used by `check_preflight_overflow`.
     pub async fn get_estimated_total_tokens(&self) -> u64 {

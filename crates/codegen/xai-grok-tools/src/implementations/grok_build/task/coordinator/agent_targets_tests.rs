@@ -78,14 +78,19 @@ fn begin(
     sender: &AgentMessageSender,
     target: ActiveMessageTarget,
 ) -> oneshot::Receiver<ActiveAgentMessageOutcome> {
+    begin_operation(c, tx, sender, target, ActiveAgentMessageOperation::Steer)
+}
+
+fn begin_operation(
+    c: &mut TestCoordinator,
+    tx: &SubagentCoordinatorSender,
+    sender: &AgentMessageSender,
+    target: ActiveMessageTarget,
+    operation: ActiveAgentMessageOperation,
+) -> oneshot::Receiver<ActiveAgentMessageOutcome> {
     let (respond_to, response) = oneshot::channel();
     tx.try_send_active_message(SubagentActiveMessageRequest {
-        request: ActiveAgentMessageRequest::try_from_parts(
-            target,
-            "hello",
-            ActiveAgentMessageOperation::Steer,
-        )
-        .unwrap(),
+        request: ActiveAgentMessageRequest::try_from_parts(target, "hello", operation).unwrap(),
         sender_context: ActiveMessageSenderContext::GrantedChild {
             holder: sender.holder().clone(),
         },
@@ -101,6 +106,106 @@ fn begin(
     c.handle_send_active_message(ingress);
     response
 }
+
+#[tokio::test]
+async fn queued_peer_messages_cross_finalization_and_wake_once_with_their_quota() {
+    let (mut c, tx, admissions, mut calls) = fixture();
+    let sender = holder(&mut c, admissions.clone(), None);
+    add(&mut c, admissions.clone(), IDS[3], "other", None);
+    let (ack, closed) = oneshot::channel();
+    c.handle_active_message_finalizing(IDS[3].to_owned(), ack);
+    assert!(closed.await.unwrap());
+    let queue = |c: &mut TestCoordinator| {
+        begin_operation(
+            c,
+            &tx,
+            &sender,
+            agent(3),
+            ActiveAgentMessageOperation::Queue,
+        )
+    };
+    let mut first = queue(&mut c);
+    assert!(first.try_recv().is_err());
+    assert!(calls.try_recv().is_err());
+    finish_child(&mut c, IDS[3]);
+    assert_eq!(c.session_running_count("other"), 0);
+    // A later send racing the publication callback cannot overtake the first one.
+    let second = queue(&mut c);
+    assert!(c.pending.is_empty());
+    c.handle_terminal_published(IDS[3].to_owned());
+    assert_eq!(c.session_running_count("other"), 1);
+    assert_eq!(c.agent_message_quotas.pair_in_flight_counts(), vec![2]);
+    promote_pending(&mut c, admissions, IDS[3]);
+    assert!(matches!(
+        response_outcome(first).await,
+        ActiveAgentMessageOutcome::Accepted { .. }
+    ));
+    let call = recv_with_timeout(&mut calls).await;
+    assert_eq!(
+        call.late_delivery.operation(),
+        ActiveAgentMessageOperation::Queue
+    );
+    release_admission(&mut c, call, ActiveMessageAdmission::Admitted).await;
+    assert!(matches!(
+        response_outcome(second).await,
+        ActiveAgentMessageOutcome::Accepted { .. }
+    ));
+    assert!(calls.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn sole_running_sibling_cannot_wait_for_its_own_slot_to_wake_a_peer() {
+    let (mut c, tx, admissions, _) = fixture();
+    let sender = holder(&mut c, admissions.clone(), None);
+    add(&mut c, admissions, IDS[3], "root", None);
+    finish_child(&mut c, IDS[3]);
+    c.admission = Admission::new(SubagentLimits {
+        max_concurrent: 1,
+        behavior: LimitBehavior::Queue,
+    });
+    let permits = sender.available_permits();
+    let response = begin_operation(
+        &mut c,
+        &tx,
+        &sender,
+        agent(3),
+        ActiveAgentMessageOperation::Queue,
+    );
+    assert_eq!(
+        response_outcome(response).await,
+        ActiveAgentMessageOutcome::NotActiveOrFinalizing
+    );
+    assert!(c.queued.is_empty());
+    assert!(c.completed.contains_key(IDS[3]));
+    assert_eq!(sender.available_permits(), permits);
+}
+
+#[tokio::test]
+async fn kill_during_finalization_rejects_queued_peer_wake_and_releases_idle() {
+    let (mut c, tx, admissions, _) = fixture();
+    let sender = holder(&mut c, admissions.clone(), None);
+    add(&mut c, admissions, IDS[3], "other", None);
+    let (ack, closed) = oneshot::channel();
+    c.handle_active_message_finalizing(IDS[3].to_owned(), ack);
+    assert!(closed.await.unwrap());
+    let response = begin_operation(
+        &mut c,
+        &tx,
+        &sender,
+        agent(3),
+        ActiveAgentMessageOperation::Queue,
+    );
+    assert!(c.pending_wakes.contains_key(IDS[3]));
+    c.cancel_one(IDS[3], Some("other"), true);
+    finish_child(&mut c, IDS[3]);
+    assert_eq!(
+        response_outcome(response).await,
+        ActiveAgentMessageOutcome::NotActiveOrFinalizing
+    );
+    assert!(!c.pending_wakes.contains_key(IDS[3]));
+    assert_eq!(*c.runner.released.borrow(), [IDS[3]]);
+}
+
 /// Start `id` with admission deferred, as a host that must still commit the wake does.
 fn promote_deferred(
     c: &mut TestCoordinator,

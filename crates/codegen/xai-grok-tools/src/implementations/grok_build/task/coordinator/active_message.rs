@@ -19,9 +19,10 @@ use crate::implementations::grok_build::task::coordinator_state::{
     ChildControl, ChildRunner, MAX_ACTIVE_MESSAGE_ADMISSIONS_PER_CHILD,
 };
 use crate::implementations::grok_build::task::types::{
-    ActiveAgentMessage, ActiveAgentMessageDelivery, ActiveAgentMessageOutcome,
-    ActiveAgentMessageRequest, ActiveAgentMessageSource, ActiveMessageRoute,
-    ActiveMessageSenderContext, ActiveMessageTarget, SubagentActiveMessageRequest,
+    ActiveAgentMessage, ActiveAgentMessageDelivery, ActiveAgentMessageOperation,
+    ActiveAgentMessageOutcome, ActiveAgentMessageRequest, ActiveAgentMessageSource,
+    ActiveMessageRoute, ActiveMessageSenderContext, ActiveMessageTarget,
+    SubagentActiveMessageRequest,
 };
 
 pub use crate::implementations::grok_build::task::root_control::AgentMessageGeneration as ActiveChildGeneration;
@@ -553,8 +554,34 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             ResolvedSend::Admit {
                 subagent_id,
                 target,
-            } => match begin_pair(self, target, &ingress) {
+            } => match begin_pair(self, target.clone(), &ingress) {
                 Ok(quota_admission) => {
+                    // A child can queue a follow-up across its peer's receipt drain.
+                    // Root sends retain the existing immediate finalization response.
+                    if matches!(
+                        ingress.request.sender_context,
+                        ActiveMessageSenderContext::GrantedChild { .. }
+                    ) && ingress.request.request.operation()
+                        == ActiveAgentMessageOperation::Queue
+                        && self.runner.supports_wake()
+                        && self.active.get(&subagent_id).is_some_and(|child| {
+                            child.active_messages.is_finalizing()
+                                && !child.request.owner.is_workflow()
+                                && !child.cancellation.is_cancelled()
+                                && !child.explicitly_killed
+                                && child.deferred_wake.is_none()
+                        })
+                    {
+                        self.pending_wakes.entry(subagent_id).or_default().push(
+                            super::PendingWake {
+                                route,
+                                incarnation: target,
+                                quota_admission,
+                                ingress,
+                            },
+                        );
+                        return;
+                    }
                     self.admit_active_message(subagent_id, route, quota_admission, ingress);
                 }
                 Err(outcome) => {

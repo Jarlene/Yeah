@@ -163,6 +163,8 @@ pub(crate) struct ChatState {
     pub prompt_usage: Option<UsageLedger>,
     /// Lifetime session billing (not persisted).
     pub session_usage: UsageLedger,
+    /// Only a reused subagent needs a separate bill for its current attempt.
+    pub subagent_usage: Option<Box<UsageLedger>>,
     /// Offset-based turn capture state. `Some` = capture active, `None` = inactive.
     /// Cleared on `TakeTurnMessages` (consumed), `BeginTurnCapture` (new turn),
     /// and `TruncateToPromptIndex` (rewind abandons the turn).
@@ -192,6 +194,10 @@ pub(super) struct TurnCaptureState {
 }
 
 impl ChatState {
+    pub(super) fn session_and_attempt_usage(&mut self) -> impl Iterator<Item = &mut UsageLedger> {
+        std::iter::once(&mut self.session_usage).chain(self.subagent_usage.as_deref_mut())
+    }
+
     /// Create a `ChatState`, repairing dangling tool calls in the initial conversation.
     /// Handles a kill mid-tool-execution leaving unmatched call IDs in `chat_history.jsonl`.
     /// Without this, broken history would sit in memory until the next `build_request`.
@@ -230,6 +236,7 @@ impl ChatState {
             last_turn_usage: None,
             prompt_usage: None,
             session_usage: UsageLedger::default(),
+            subagent_usage: None,
             turn_capture: None,
             harness_trace_buffer: Vec::new(),
             harness_trace_turns: Vec::new(),

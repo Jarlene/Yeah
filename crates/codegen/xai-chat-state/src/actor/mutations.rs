@@ -462,12 +462,9 @@ impl ChatStateActor {
             .prompt_usage
             .get_or_insert_default()
             .record_main_loop_call(&model_key, usage, api_duration_ms, cost_usd_ticks);
-        self.state.session_usage.record_main_loop_call(
-            &model_key,
-            usage,
-            api_duration_ms,
-            cost_usd_ticks,
-        );
+        for ledger in self.state.session_and_attempt_usage() {
+            ledger.record_main_loop_call(&model_key, usage, api_duration_ms, cost_usd_ticks);
+        }
     }
 
     pub(super) fn record_subagent_usage(
@@ -487,9 +484,9 @@ impl ChatStateActor {
         }
         // The session ledger always folds, even when usage is not attributable to the open prompt.
         // Reporting that gap is the coordinator's sticky flag — never mark a different live prompt's ledger.
-        self.state
-            .session_usage
-            .record_subagent(by_model, incomplete);
+        for ledger in self.state.session_and_attempt_usage() {
+            ledger.record_subagent(by_model, incomplete);
+        }
     }
 
     pub(super) fn mark_usage_incomplete(&mut self, prompt: bool, session: bool) {
@@ -500,7 +497,9 @@ impl ChatStateActor {
                 .mark_incomplete();
         }
         if session {
-            self.state.session_usage.mark_incomplete();
+            for ledger in self.state.session_and_attempt_usage() {
+                ledger.mark_incomplete();
+            }
         }
     }
 

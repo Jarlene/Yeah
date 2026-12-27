@@ -1221,7 +1221,7 @@ pub(crate) async fn spawn_session_actor(
         media_gen_batch_limits,
         write_file_enabled,
         active_agent_messages_enabled,
-        agent_message_sender,
+        agent_message_sender: agent_message_sender.map(parking_lot::Mutex::new),
         subagents_enabled,
         subagent_toggle: subagent_toggle.clone(),
         background_workflows_enabled,
