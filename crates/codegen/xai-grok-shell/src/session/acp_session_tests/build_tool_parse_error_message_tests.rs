@@ -1,5 +1,26 @@
 use super::*;
 
+#[test]
+fn smat_parse_errors_include_valid_examples_even_for_empty_arguments() {
+    use xai_grok_tools::implementations::grok_build::smat::{TeamBoardInput, TeamMemberInput};
+
+    let err = serde_json::from_str::<TeamMemberInput>("{}")
+        .unwrap_err()
+        .into();
+    for name in ["team_member", "team_board"] {
+        let msg = build_tool_parse_error_message(name, &err, "");
+        let examples: Vec<_> = msg.lines().filter(|line| line.starts_with('{')).collect();
+        assert!(!examples.is_empty());
+        for example in examples {
+            if name == "team_member" {
+                serde_json::from_str::<TeamMemberInput>(example).unwrap();
+            } else {
+                serde_json::from_str::<TeamBoardInput>(example).unwrap();
+            }
+        }
+    }
+}
+
 /// Regression test: exact incident that caused kimi-k2.5 / OpenRouter sessions to fail with 400 errors on every retry.
 /// The model produced malformed JSON (missing `"` before `new_string`).
 /// The error message must include: 1. The original broken arguments (up to MAX_ARGS_IN_ERROR chars) so the model can fix the one-character syntax error directly.

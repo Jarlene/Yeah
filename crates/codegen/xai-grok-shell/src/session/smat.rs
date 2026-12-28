@@ -149,6 +149,60 @@ impl Activation {
     }
 }
 
+/// Repair recognizable model calls before validation, hooks and dispatch. Return
+/// whether this call needs a snapshot of the recruiter's conversation.
+pub(crate) fn prepare_team_call(call: &mut crate::sampling::types::ToolCallFunction) -> bool {
+    use serde_json::{Map, Value};
+
+    let name = call.name.as_str();
+    if !matches!(name, "team_member" | "team_board") {
+        return false;
+    }
+    let Ok(mut args) = serde_json::from_str::<Map<String, Value>>(&call.arguments) else {
+        return false;
+    };
+    let has = |key: &str| args.contains_key(key);
+    let mut changed = false;
+    if !has("op") {
+        let op = match name {
+            "team_member" if has("target") && has("body") => "send",
+            "team_member"
+                if has("handoff") || (has("body") && (has("claim_key") || has("context"))) =>
+            {
+                "recruit"
+            }
+            "team_member" if has("summary") && has("outcome") => "retire",
+            "team_board" if has("kind") && has("body") => "post",
+            _ => return false,
+        };
+        args.insert("op".into(), Value::from(op));
+        changed = true;
+    }
+    let recruit =
+        name == "team_member" && args.get("op").and_then(Value::as_str) == Some("recruit");
+    if recruit && let Some(body) = args.get("body").and_then(Value::as_str) {
+        let text = match args.get("handoff") {
+            None => body.to_owned(),
+            Some(Value::String(handoff)) if handoff.trim().is_empty() || body.contains(handoff) => {
+                body.to_owned()
+            }
+            Some(Value::String(handoff)) if body.trim().is_empty() || handoff.contains(body) => {
+                handoff.clone()
+            }
+            Some(Value::String(handoff)) => format!("{handoff}\n\n{body}"),
+            Some(_) => return false,
+        };
+        args.remove("body");
+        args.insert("handoff".into(), Value::String(text));
+        changed = true;
+    }
+    let inherit = recruit && args.get("context").and_then(Value::as_str) == Some("inherit");
+    if changed {
+        call.arguments = Value::Object(args).to_string();
+    }
+    inherit
+}
+
 fn contained(root: &Path, path: &Path) -> bool {
     use std::path::Component;
     let path = path.strip_prefix(root).unwrap_or(path);
@@ -511,14 +565,19 @@ impl Driver {
             Every member can organize work. A1 is not a required coordinator. Do not route decisions through the recruiter. \
             At start, on wake, when blocked and before retiring: check team_member list and inbox, then team_board search for claims and contracts. \
             Current claim owner and version supersede the initial handoff. Use explicit op names. \
-            Claim your own scope with team_board post(kind=claim,key,body). Split independent work along clear file boundaries. \
-            Prefer an available peer over recruiting. If needed, recruit with a handoff naming dependencies and a new claim_key; \
-            do not reserve someone else's claim under your ID. Recruits have equal authority and survive their recruiters.\n\
+            A1 and every recruit: at initial planning and whenever new work appears, recruit one peer per independent, unclaimed task by default. \
+            Check the board first. For each new deliverable, call team_member with op=recruit before starting it yourself. \
+            Give the recruit a stable claim_key, scope, dependencies, acceptance check and who needs the result. Example:\n\
+            {{\"op\":\"recruit\",\"claim_key\":\"parser/edge-tests\",\"handoff\":\"Own tests/parser.rs only. Cover empty input against the agreed parser API. Run cargo test parser and report failures to the parser owner.\"}}\n\
+            Recruit directly without first claiming that work yourself. A queued recruit already owns the task. Continue other work or wait to free a slot. \
+            Execute your own assignment. Keep tiny or tightly coupled steps together and never pass your entire assignment down unchanged. \
+            If a claim exists, contact its owner. If recruitment capacity is exhausted, use an available peer or handle unclaimed work yourself. \
+            Claim only your own unclaimed scope with team_board post(kind=claim,key,body). Recruits have equal authority and survive their recruiters.\n\
             Rebalance when overloaded, blocked or idle. Pause edits on the scope before offering it. \
             Use team_board offer(note_id,expected_version,target?,handoff) for an existing claim. Include progress, files, blockers, \
             remaining steps and verification. Omit target for any peer. An offer or a chat message does not transfer ownership. \
             While pending, work elsewhere or wait with a timeout. On timeout reread the claim and cancel_offer before resuming or redirecting. \
-            If free, inspect open offers before recruiting or leaving. Verify workspace state and use team_board accept(note_id,expected_version) \
+            If idle, inspect open offers before leaving. Verify workspace state and use team_board accept(note_id,expected_version) \
             before taking over. Start only after the receipt names you as owner. Decline targeted offers promptly with a reason if busy. \
             On version_conflict reread the board. Never continue on a transferred claim. Post results and evidence, then delete finished claims.\n\
             Ask the owner directly about blockers. Before retiring, send interface changes and handoffs directly to affected peers, \

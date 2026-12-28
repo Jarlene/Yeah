@@ -427,23 +427,8 @@ impl SessionActor {
         let mut final_result: Option<ToolLoop> = None;
         if let Some(member) = &self.tool_context.team_member {
             let mut inherit = false;
-            for call in tool_calls
-                .iter_mut()
-                .filter(|c| c.function.name == "team_member")
-            {
-                let Ok(serde_json::Value::Object(mut args)) =
-                    serde_json::from_str(&call.function.arguments)
-                else {
-                    continue;
-                };
-                // Some providers omit the discriminator. Only a direct message has
-                // this exact shape. Keep normal validation and authorization below.
-                if args.len() == 2 && args.contains_key("target") && args.contains_key("body") {
-                    args.insert("op".into(), json!("send"));
-                    call.function.arguments = serde_json::Value::Object(args).to_string();
-                } else if args.get("op").and_then(|v| v.as_str()) == Some("recruit") {
-                    inherit = true;
-                }
+            for call in &mut tool_calls {
+                inherit |= crate::session::smat::prepare_team_call(&mut call.function);
             }
             if inherit {
                 member.snapshot(&self.chat_state_handle.get_conversation().await);
