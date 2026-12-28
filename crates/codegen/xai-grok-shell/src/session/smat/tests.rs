@@ -4,6 +4,67 @@ use tokio::sync::oneshot;
 use xai_grok_tools::implementations::grok_build::task::types::SubagentEvent;
 
 #[test]
+fn repair_missing_team_operations_before_strict_validation() {
+    use crate::sampling::types::ToolCallFunction;
+    use xai_grok_tools::implementations::grok_build::smat::{TeamBoardInput, TeamMemberInput};
+
+    let mut call = ToolCallFunction::from_json(
+        "team_member",
+        &json!({
+            "handoff":"Test parser", "body":"Cover errors", "context":"inherit", "claim_key":"parser"
+        }),
+    );
+    assert!(prepare_team_call(&mut call));
+    assert_eq!(
+        serde_json::from_str::<Value>(&call.arguments).unwrap(),
+        json!({
+            "op":"recruit", "handoff":"Test parser\n\nCover errors", "context":"inherit", "claim_key":"parser"
+        })
+    );
+
+    for args in [
+        json!({"handoff":"Test parser"}),
+        json!({"op":"recruit","body":"Test parser"}),
+        json!({"op":"recruit","body":"Test parser","handoff":"Test parser"}),
+        json!({"body":"Test parser","context":"fresh"}),
+    ] {
+        let mut call = ToolCallFunction::from_json("team_member", &args);
+        assert!(!prepare_team_call(&mut call));
+        assert!(matches!(serde_json::from_str(&call.arguments),
+            Ok(TeamMemberInput::Recruit {handoff, ..}) if handoff == "Test parser"));
+    }
+    let mut call =
+        ToolCallFunction::new("team_member", r#"{"outcome":"completed","summary":"Done"}"#);
+    prepare_team_call(&mut call);
+    assert!(matches!(
+        serde_json::from_str(&call.arguments),
+        Ok(TeamMemberInput::Retire { .. })
+    ));
+    let mut call = ToolCallFunction::new(
+        "team_board",
+        r#"{"kind":"progress","body":"Done","key":"parser","refs":["1"]}"#,
+    );
+    prepare_team_call(&mut call);
+    assert!(matches!(serde_json::from_str(&call.arguments),
+        Ok(TeamBoardInput::Post {refs:Some(refs), ..}) if refs == ["1"]));
+
+    for args in [
+        json!({"body":"ambiguous"}),
+        json!({"op":"typo","handoff":"Test"}),
+        json!({"op":null,"handoff":"Test"}),
+        json!({"handoff":"Test","body":42}),
+        json!({"target":"A2","body":"Test","handoff":"conflict"}),
+    ] {
+        let mut call = ToolCallFunction::from_json("team_member", &args);
+        prepare_team_call(&mut call);
+        assert!(
+            serde_json::from_str::<TeamMemberInput>(&call.arguments).is_err(),
+            "{args}"
+        );
+    }
+}
+
+#[test]
 fn settings_and_workspace_boundaries() {
     let cfg: crate::config::SubagentsConfig =
         toml::from_str("[smat]\nenabled=true\nmax_active=2\ntotal_tokens=1\ndeadline_seconds=0")
@@ -233,6 +294,18 @@ async fn smat_host_runs_one_slot_with_recruiter_retirement_and_cold_wake() {
             let activation = host.activation(&spawn.id).unwrap();
             assert!(spawn.prompt.contains("directly to affected peers"));
             assert!(spawn.prompt.contains("A1 is not a required coordinator"));
+            assert!(
+                spawn
+                    .prompt
+                    .contains("recruit one peer per independent, unclaimed task by default")
+            );
+            let example = spawn
+                .prompt
+                .lines()
+                .find(|line| line.starts_with(r#"{"op":"recruit""#))
+                .unwrap();
+            let _: xai_grok_tools::implementations::grok_build::smat::TeamMemberInput =
+                serde_json::from_str(example).unwrap();
             assert!(spawn.prompt.contains("team_board accept"));
             assert!(spawn.prompt.contains("cancel_offer"));
             assert_eq!(

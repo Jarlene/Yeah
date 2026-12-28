@@ -64,8 +64,9 @@ async fn exercise_child(read_only: bool) {
             if read_only {
                 // A1 must park before A2 can take the claim, reply and wake A1.
                 calls.extend([
-                    ("claim", "team_board", r#"{"op":"post","kind":"claim","key":"interface","body":"Verify the interface"}"#),
-                    ("recruit", "team_member", r#"{"op":"recruit","handoff":"Check the interface"}"#),
+                    // Models sometimes omit op and split recruitment instructions across two fields.
+                    ("claim", "team_board", r#"{"kind":"claim","key":"interface","body":"Verify the interface"}"#),
+                    ("recruit", "team_member", r#"{"handoff":"Check the interface","body":"Verify the signature","context":"fresh"}"#),
                     ("roster", "team_member", r#"{"op":"list"}"#),
                     ("offer", "team_board", r#"{"op":"offer","note_id":1,"expected_version":1,"target":"A2","handoff":"verify-interface-signature"}"#),
                     ("question", "team_member", r#"{"op":"send","target":"A2","body":"interface-question"}"#),
