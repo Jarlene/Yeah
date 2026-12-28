@@ -12,7 +12,6 @@ enabled = true
 max_active = 4
 max_members = 12
 max_attempts = 36
-deadline_seconds = 1800
 ```
 
 每个根会话一次启动一个团队。普通启动时，成员直接在根工作区操作，文件修改立即可见。使用 `--read-only` 禁止编辑、写入和终端，或在 Git 仓库根目录使用 `--isolated` 生成候选补丁。
@@ -33,19 +32,23 @@ deadline_seconds = 1800
 - 成员通过 `team_member` 和 `team_board` 协作。可选择继承招募者最近的可见消息，最多 16 KiB，排除系统指令、推理和工具结果。成员自己被唤醒时使用原生成员会话恢复。
 - 隔离模式在会话私有目录创建成员副本，基于受跟踪的常规文件及其本地修改，排除符号链接、未跟踪文件和部分敏感路径。完成时串行三方集成，导出 `candidate.patch`，冲突时保留单独补丁。报告提供路径。用户工作树保持原样。宿主会校验补丁能在初始快照上重放，拒绝空补丁。由于未执行项目命令，候选交付标为 `Partial`，应用之前仍须检查内容并在目标环境跑项目测试。
 - 只读模式的 `Succeeded` 表示所有成员已正常交付非空报告，且未声明遗留工作。报告内容仍需人工核实。当前通过 `/smat status` 查询运行状况，未提供独立的实时面板。
-- SMAT 不限制团队累计 token。旧配置和检查点中的 `total_tokens` 会被忽略。`/smat status` 仍显示模型返回的累计用量。并发数、累计人数、尝试次数、截止时间及模型原有的单次请求限制继续生效。
+- SMAT 不限制团队运行总时长和累计 token。旧配置和检查点中的总时长、截止时间和 `total_tokens` 会被忽略，已结束的运行仍保持终态。`/smat status` 仍显示累计用量。并发数、累计人数、尝试次数和模型原有的单次请求限制继续生效。要主动结束运行，请使用 `/smat stop`。
 - [运行时](../crates/codegen/xai-grok-shell/src/session/smat.rs)、[状态机](../crates/codegen/xai-grok-shell/src/session/smat/state.rs)、[隔离集成](../crates/codegen/xai-grok-shell/src/session/smat/integration.rs)、[工具协议](../crates/codegen/xai-grok-tools/src/implementations/grok_build/smat.rs) 和 [原生回环测试](../crates/codegen/xai-grok-shell/src/agent/subagent/smat_e2e.rs) 是主要入口。执行 `python3 scripts/smat_benchmark.py --help` 查看离线评估输入格式，执行 `--self-test` 验证统计逻辑。
 
 ## 成员之间怎么通讯
 
-同一运行内的任意两个在队成员都能直接联系。A2 可以找 A4，不需要通过 A1 转发。定向消息和共享板在只读、共享工作区和隔离模式中均可用。下面的 JSON 是成员调用工具的参数。用户在根会话通过 `/smat status` 看成员状态和未读数量，通过 `/smat board` 看公开笔记。
+同一运行内的任意两个在队成员都能直接联系。A2 可以找 A4，不需要通过 A1 转发。定向消息和共享板在只读、共享工作区和隔离模式中均可用。下面的 JSON 是成员调用工具的参数。用户在根会话通过 `/smat status` 查看消息流向和读取数量。例如 `A2 → A4 · 1/2 read` 表示 A2 给 A4 发了两条，A4 已查收一条。已查收的记录会保留。消息正文只在收件箱中显示，`/smat board` 只展示公开笔记。
 
 | 需求 | 使用方式 |
 |---|---|
 | 找同伴 | 调用 `team_member` 的 `list`，查看自己的 ID、同伴的 `member_id`、`state` 和 `can_send` |
-| 定向讨论 | 用 `send` 发送，接收方用 `inbox` 查收，再向消息中的 `from` 回复。每次单独调用一次 `team_member` |
+| 定向讨论 | 用 `send` 发送，接收方用 `inbox` 查收，再向消息中的 `from` 回复。接口有变更、遇到阻塞或准备交接时，及时联系相关成员 |
 | 全队同步 | 用 `team_board` 发布和检索约定、认领、进度、阻塞与结果。发帖不会自动通知所有人，紧急变更可把笔记 ID 和版本发给受影响成员 |
 | 等待结果 | 先查自己的 `inbox`，处理消息后用返回的 `signal_seq` 调用 `wait`。有消息到达时自动唤醒，无需额外调用 `wake`。单纯提醒或提示重读共享板也可以用 `wake` |
+
+### 按职责联系同伴
+
+招募时说明每个成员负责的接口、依赖方和交接对象。成员用 `team_board` 查询认领记录，再用 `team_member` 的 `list` 确认负责人仍可联系。比如 A3 负责聊天服务，A4 负责前端，A4 遇到消息格式问题就直接问 A3。A3 调整接口后，在退出前把变更发给 A4，同时向 A1 汇报进度。只向 A1 汇报不会自动转发给 A4。
 
 ### 示例 · A2 向 A4 确认接口
 
@@ -74,10 +77,41 @@ A2 恢复后调用 `{"op":"inbox"}` 查看答复。默认返回发给本人的�
 
 ### 投递和失败处理
 
+- `list`、`send` 和 `inbox` 可以与其他工具同轮调用。只有 `wait` 和 `retire` 必须单独调用。若把发送和等待放在同一轮，先检查发送回执，只重试等待，避免重复投递。请始终指定 `op`。仅当参数恰好只有 `target` 和 `body` 时，运行时会补全 `op=send`。
+- 成员执行命令或等待模型返回期间，消息会先入箱，不会中断当前工作。收件人要到下一次模型请求前才有机会响应。`wait` 的 `timeout_s` 只决定该成员何时重新排队，不会结束团队。
 - 成员身份由运行时绑定。发送成功表示已写入目标收件箱和检查点，回执包含 `message_id`。要确认对方已处理，请让对方明确回复。消息正文不会自动公开到共享板，运行检查点包含消息正文，请勿写入凭据。
 - 正在工作的成员会在下一次安全的模型请求前收到查收提醒。等待中的成员自动排队，正在暂停的成员在当前轮结束后排队。多条提醒可以合并，收件箱保留每条消息。重复提交同一调用 ID 和参数不会重复投递。
 - 有未读消息时，`wait` 和 `retire` 会返回 `unread_messages`，先调用 `inbox` 处理。若消息与自然结束同时到达，成功结束的成员会重新排队。等待回复时请使用 `wait`，已经退出、失败或取消的成员不能再接收消息。
-- 发给自己、未知目标或已退出成员会报错。重新查询 `list` 选择在队成员，必要时把问题发布为共享板上的 `blocker`。停止、超时或尝试次数耗尽时无法保证再次启动或收到回复。
+- 发给自己、未知目标或已退出成员会报错。重新查询 `list` 选择在队成员，必要时把问题发布为共享板上的 `blocker`。团队停止或尝试次数耗尽时无法保证再次启动或收到回复。
+
+## 任务动态再分配
+
+每个成员都有权组织工作。遇到阻塞、负载不均或新依赖时，先查 `team_member list` 的 `claims` 和 `offers`，再用 `team_board search` 查看任务范围。空闲成员可以主动接手公开任务，不需要 A1 审批。没有合适人选时再招募。
+
+### A2 把已有任务交给 A4
+
+以下是成员发给 `team_board` 的参数。假设第 7 条认领属于 A2，当前版本为 3。A2 先停止修改这个范围，写明已完成的工作、剩余步骤和验证方法。
+
+```json
+{"op":"offer","note_id":7,"expected_version":3,"target":"A4","handoff":"已完成 parser.rs 的读取逻辑。请补空输入测试，再运行 cargo test parser。"}
+```
+
+发起后版本变为 4，负责人仍是 A2。A4 会收到收件箱通知，等待中的成员会自动唤醒。A4 查收后先核对共享板，确认有余力再接受。
+
+```jsonl
+{"op":"search","note_id":7}
+{"op":"accept","note_id":7,"expected_version":4}
+```
+
+只有收到 `owner=A4`、`version=5` 的成功回执，A4 才开始修改。A2 会收到确认。原始作者 `author`、任务键和条目编号不变，`last_handoff` 保留交接说明。查看当前分工以 `owner` 为准。根会话可用 `/smat status` 查看负责人和待接手对象，用 `/smat board` 查看详情。
+
+### 交接异常和竞争
+
+- A4 无法接手时用 `decline` 提供原因。A2 可以用 `cancel_offer` 撤回。两者均需条目编号和当前版本，任务仍归 A2。等待期间可让出执行槽，超时后先核对版本，再决定是否撤回。
+- 省略 `target` 即公开征集，所有其他成员都能看到。宿主优先提醒一位等待中的同伴。多人同时接手只有一个请求能成功。收到 `version_conflict` 时重新查询，禁止凭旧回执继续改动。
+- 交接期间不允许直接编辑或删除该认领，原负责人须处理交接后再主动退出。指定接收方离队会取消交接并通知原负责人。原负责人失败或以未完成状态离队，仍在名下的任务会重新开放，保留剩余工作说明。完成的子任务请及时发布结果并释放认领，避免重复分配。无可用成员或团队已经停止时，宿主不会凭空创建执行者。
+- 新任务可由成员自行认领，也可在招募时通过 `claim_key` 直接登记给新成员。已有任务则用 `offer` 交接，不要重复登记同一键。单纯发送一条消息不会更换负责人。
+- 交接转移共享板上的任务归属，不改变文件权限，不会终止已发出的命令。隔离工作区的未合并修改不会自动复制给接手人，交接说明应包含可复现步骤。
 
 ## 设计目标
 
@@ -131,7 +165,7 @@ A2 恢复后调用 `{"op":"inbox"}` 查看答复。默认返回发给本人的�
 
 建议增加三个逻辑位置，路径相对 `crates/codegen/`，先按文件实现。
 
-- `xai-grok-shell/src/session/smat.rs` 持有每次运行的状态、串行命令处理、截止时间、恢复和宿主任务。参照 [WorkflowManager](../crates/codegen/xai-grok-shell/src/session/workflow/manager.rs#L80) 管理生命周期。状态和转移逻辑放在一起，便于用假时钟测试。
+- `xai-grok-shell/src/session/smat.rs` 持有每次运行的状态、串行命令处理、成员唤醒计时、恢复和宿主任务。参照 [WorkflowManager](../crates/codegen/xai-grok-shell/src/session/workflow/manager.rs#L80) 管理生命周期。状态和转移逻辑放在一起，便于用假时钟测试。
 - `xai-grok-tools/src/implementations/grok_build/smat.rs` 定义两个工具、请求和带身份的发送端。只依赖有界通道和已有工具资源，避免 tools 反向依赖 shell。宿主使用现有 [SubagentBackend](../crates/codegen/xai-grok-tools/src/implementations/grok_build/task/backend.rs#L32)，负责持有每个执行任务直到结果收齐。
 - `xai-grok-shell/src/session/smat/integration.rs` 在进入写入阶段时增加，负责基线、候选产物、隔离验证和交付。成员私有会话沿用现有 attempt 存储。
 
@@ -166,14 +200,13 @@ enabled = false
 max_active = 4
 max_members = 12
 max_attempts = 36
-deadline_seconds = 1800
 ```
 
 支持 `/smat start <目标>`、`/smat start --read-only <目标>`、`/smat start --isolated <目标>`、`/smat status`、`/smat board`、`/smat stop`、`/smat resume <run_id>`。ACP 复用相同宿主处理器。启动返回运行 ID 和实际限额，用户可随时查询或停止。首版允许聊天轮结束后在进程内继续执行，宿主需阻止根会话空闲卸载，退出进程进入中断态。禁止把现有 Workflow 的停止语义套到团队上。
 
 | 工具操作 | 必填参数及可选项 | 成功后返回 |
 |---|---|---|
-| `team_member(list)` | 无 | 本人 ID、成员名册、可联系状态、本人信号序号和未读标记 |
+| `team_member(list)` | 无 | 本人 ID、成员名册、各自的认领编号、可接手任务、可联系状态、本人信号序号和未读标记 |
 | `team_member(send)` | `target, body` | `message_id, from, target, state, signal_seq`，序号属于收件人 |
 | `team_member(inbox)` | 可选 `after_id` | 本人消息、读取位置、信号序号及近期唤醒原因 |
 | `team_member(recruit)` | `handoff` 含目标、边界、验收条件；`context=fresh 或 inherit`；可附 `claim_key` | `member_id, state, revision`。表示已接纳，启动失败另发事件 |
@@ -181,7 +214,11 @@ deadline_seconds = 1800
 | `team_member(wake)` | `target, reason`，可附条目引用 | 已安排、已活跃或不可唤醒。只对本队有效 |
 | `team_member(retire)` | `summary, outcome`，可附产物和剩余事项 | 退出请求回执。不能指定其他成员 |
 | `team_board(post)` | `kind, body`，认领需 `key`，可附 `refs` | `note_id, version, revision` |
-| `team_board(search)` | 可选 `kind, query, author, since_revision, cursor, limit` | 当前条目、版本、分页游标、板版本与本人成员状态摘要 |
+| `team_board(search)` | 可选 `note_id, kind, query, author, since_revision, cursor, limit` | 当前条目、版本、分页游标、板版本与本人成员状态摘要 |
+| `team_board(offer)` | `note_id, expected_version, handoff`，可选 `target` | 当前负责人、接手对象和新版本 |
+| `team_board(accept)` | `note_id, expected_version` | 新负责人和新版本 |
+| `team_board(decline)` | `note_id, expected_version, reason` | 原负责人和新版本 |
+| `team_board(cancel_offer)` | `note_id, expected_version` | 原负责人和新版本 |
 | `team_board(edit)` | `note_id, expected_version, body`，可修订范围 | 新版本；发生冲突时返回最新版本供重读 |
 | `team_board(delete)` | `note_id, expected_version, reason` | 撤回版本。只保留审计所需信息 |
 
@@ -222,7 +259,7 @@ deadline_seconds = 1800
 
 | 记录 | 最少字段 |
 |---|---|
-| Run | schema_version、run_id、root_session_id、goal、status、revision、deadline、limits、used、cancel_epoch |
+| Run | schema_version、run_id、root_session_id、goal、status、revision、limits、used、cancel_epoch |
 | Member | member_id、recruited_by、generation、session_id、state、handoff、checkpoint_ref、workspace_ref、wake_at、signal_seq、pending_signals |
 | Note | id、kind、key、author、last_editor、version、revision、body、refs、deleted |
 | Claim | key、owner、note_id、status、version、base_revision。由有效认领条目派生，恢复时重建索引 |
@@ -233,7 +270,7 @@ deadline_seconds = 1800
 
 **读取与更新。** 关键字、类型、作者和版本筛选在内存中完成，返回当前版本与分页游标。调用者缓存 `note_id + version`。删除留墓碑，增量同步返回失效 ID，不再返回旧正文。有关联的成员下轮只收到变更摘要。涉及约定或待合并产物时，主动重取版本，发现过期先重验。私有思考记录、凭据、全量工具输出不进入共享板。
 
-**恢复协议。** 变更先校验并生成候选快照，等待原子写入成功后再替换内存状态并回执。快照内保存以运行、成员、代次和工具调用 ID 组成的幂等键，同键不同参数拒绝。若重命名成功但目录同步失败，冻结新操作并重读核对，不能假设磁盘没变。执行外部动作时先记意图，再执行，最后记结果。重启默认 Interrupted，用户恢复时重新核对根身份、仓库、权限、截止时间和剩余尝试次数，核查会话、补丁与尝试记录。已完成的动作只回放回执，已证实未启动的动作才可重发，无法确认的外部副作用标为待检查。禁止盲目重跑命令或重复合并。
+**恢复协议。** 变更先校验并生成候选快照，等待原子写入成功后再替换内存状态并回执。快照内保存以运行、成员、代次和工具调用 ID 组成的幂等键，同键不同参数拒绝。若重命名成功但目录同步失败，冻结新操作并重读核对，不能假设磁盘没变。执行外部动作时先记意图，再执行，最后记结果。重启默认 Interrupted，用户恢复时重新核对根身份、仓库、权限和剩余尝试次数，核查会话、补丁与尝试记录。已完成的动作只回放回执，已证实未启动的动作才可重发，无法确认的外部副作用标为待检查。禁止盲目重跑命令或重复合并。
 
 全量快照适用于首版小队。将原始对话、日志和补丁存在已有会话或独立产物文件，快照仅引用；以运行锁防止两进程同时恢复。若压测显示快照写放大影响调度，再切换为追加日志和周期快照。状态文件损坏、版本过新或存在路径越界时只读保留并报告。
 
@@ -252,7 +289,7 @@ deadline_seconds = 1800
 - **权限。** 成员的有效权限取用户授权、托管策略、根会话、招募者可委派能力及工作区限制的交集。所有成员组织权相同，不能通过招募、继承或恢复扩大文件、网络、工具或模型权限。组织工具在构建时过滤、调用时复查，已有 hooks 和授权流程照常生效。成员可通过团队收件箱直接联系同队成员，不能借此调用普通任务或向其他运行发送消息。
 - **并发。** 运行内限制 Starting、Active、Parking 和 Retiring，协调器继续限制同根并发，采样仍走原采样门。累计人数包括初始成员和已退出者，唤醒只消耗尝试次数。限额耗尽时返回当前瓶颈，允许现有成员完成、记录结果或退出，不能通过反复退出重招绕过累计限制。
 - **用量统计。** 宿主按成员模型响应返回的用量累计 token，写入检查点并在恢复后继续统计。没有用量回执的响应不会阻止后续请求。统计值可能不含辅助请求或压缩开销，实际费用以供应端账单为准。
-- **停止。** `/smat stop` 只停止指定运行，根 Esc 同时覆盖其现有停止范围内的成员；前者不能直接调用会取消普通任务的整会话接口。持久化停止意图、关闭新请求、取消在途调用、回收等待者和排队项、对账，再产生唯一终态。即使存储不可写也要立即触发内存取消，重启时禁止自动续跑。截止时间跨恢复延续，旧回调不能复活运行。
+- **停止。** `/smat stop` 只停止指定运行，根 Esc 同时覆盖其现有停止范围内的成员；前者不能直接调用会取消普通任务的整会话接口。持久化停止意图、关闭新请求、取消在途调用、回收等待者和排队项、对账，再产生唯一终态。即使存储不可写也要立即触发内存取消，重启时禁止自动续跑。旧回调不能复活已停止的运行。
 - **完成。** 所有人终止、无挂起操作且无未决认领、交付项齐全且验收通过才标 Succeeded。测试失败、结果缺失或预算耗尽时交付 Partial 与证据。用户停止为 Cancelled，宿主故障为 Interrupted 或 Failed。只读研究任务按启动时的交付清单核验，无法机器确认的判断标为待人工复核。成员退出、队列空或模型自报成功都不足以判定成功。
 - **TUI / ACP。** 建议事件包含 `run_id, seq, member_id, generation, kind, summary`，覆盖成员状态、板版本、集成结果、预算与终态。客户端按序去重，发现缺口重拉快照。默认显示运行中、等待中、累计成员、用量、剩余时间及阻塞项。旧客户端只收到普通进度摘要。遥测只保留计数、耗时与错误分类，不上传板正文或私有历史。
 

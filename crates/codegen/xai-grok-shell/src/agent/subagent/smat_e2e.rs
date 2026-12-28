@@ -62,14 +62,18 @@ async fn exercise_child(read_only: bool) {
                     .to_string();
             let mut calls = vec![];
             if read_only {
-                // One execution slot forces A1 to park, A2 to answer, then A1 to cold-resume.
+                // A1 must park before A2 can take the claim, reply and wake A1.
                 calls.extend([
+                    ("claim", "team_board", r#"{"op":"post","kind":"claim","key":"interface","body":"Verify the interface"}"#),
                     ("recruit", "team_member", r#"{"op":"recruit","handoff":"Check the interface"}"#),
                     ("roster", "team_member", r#"{"op":"list"}"#),
+                    ("offer", "team_board", r#"{"op":"offer","note_id":1,"expected_version":1,"target":"A2","handoff":"verify-interface-signature"}"#),
                     ("question", "team_member", r#"{"op":"send","target":"A2","body":"interface-question"}"#),
                     ("wait", "team_member", r#"{"op":"wait","reason":"await answer","seen_signal_seq":0,"timeout_s":300}"#),
                     ("receive", "team_member", r#"{"op":"inbox"}"#),
-                    ("reply", "team_member", r#"{"op":"send","target":"A1","body":"interface-answer"}"#),
+                    ("accept", "team_board", r#"{"op":"accept","note_id":1,"expected_version":2}"#),
+                    // Real providers sometimes omit op for an unambiguous target/body pair.
+                    ("reply", "team_member", r#"{"target":"A1","body":"interface-answer"}"#),
                     ("exit", "team_member", r#"{"op":"retire","outcome":"completed","summary":"replied"}"#),
                     ("answer", "team_member", r#"{"op":"inbox"}"#),
                 ]);
@@ -86,16 +90,26 @@ async fn exercise_child(read_only: bool) {
                 ),
             ]);
             for (call_id, name, args) in calls {
+                let mut events = responses_api_reasoning_then_tool_call_events(
+                    "Record the result", call_id, name, args, "test-model",
+                );
+                if call_id == "question" {
+                    // Only the premature wait should fail in this mixed batch.
+                    let completed = events.iter_mut().find(|e| e.data.contains("response.completed")).unwrap();
+                    let mut data: serde_json::Value = serde_json::from_str(&completed.data).unwrap();
+                    let output = data["response"]["output"].as_array_mut().unwrap();
+                    for (id, tool, arguments) in [
+                        ("inspect", "team_board", r#"{"op":"search"}"#),
+                        ("early-wait", "team_member", r#"{"op":"wait","reason":"await answer","seen_signal_seq":0,"timeout_s":300}"#),
+                    ] {
+                        output.push(serde_json::json!({"type":"function_call", "call_id":id, "name":tool, "arguments":arguments}));
+                    }
+                    completed.data = data.to_string();
+                }
                 expected.push(server.expect_response(
                     call_id,
                     InferenceRequestMatcher::foreground(InferenceEndpoint::Responses),
-                    ScriptedResponse::sse(responses_api_reasoning_then_tool_call_events(
-                        "Record the result",
-                        call_id,
-                        name,
-                        args,
-                        "test-model",
-                    )),
+                    ScriptedResponse::sse(events),
                 ));
             }
             let host = Arc::new(Host::new(Limits { max_active: 1, ..Default::default() }));
@@ -213,7 +227,20 @@ async fn exercise_child(read_only: bool) {
                     .collect();
             if read_only {
                 assert!(summary.contains("2 members · 3 attempts"), "{summary}");
-                for marker in ["can_send", "interface-question", "interface-answer"] {
+                assert!(summary.contains("A1 → A2 · 2/2 read"), "{summary}");
+                assert!(summary.contains("A2 → A1 · 2/2 read"), "{summary}");
+                let output_for = |id: &str| {
+                    turns.iter()
+                        .filter_map(|b| b.get("input")?.as_array())
+                        .flatten()
+                        .filter(|item| item.get("call_id").and_then(|v| v.as_str()) == Some(id))
+                        .find_map(|item| item.get("output")?.as_str())
+                        .unwrap_or_else(|| panic!("missing tool result for {id}"))
+                };
+                assert!(output_for("receive").contains("verify-interface-signature"));
+                let receipt = output_for("accept");
+                assert!(receipt.contains(r#""owner":"A2""#) && receipt.contains(r#""version":3"#), "{receipt}");
+                for marker in ["can_send", "interface-question", "interface-answer", "next_cursor", "Retry wait or retire alone"] {
                     assert!(outputs.iter().any(|value| value.to_string().contains(marker)), "missing {marker}");
                 }
             } else {

@@ -6,9 +6,16 @@ use xai_grok_tools::implementations::grok_build::task::types::SubagentEvent;
 #[test]
 fn settings_and_workspace_boundaries() {
     let cfg: crate::config::SubagentsConfig =
-        toml::from_str("[smat]\nenabled=true\nmax_active=2\ntotal_tokens=1").unwrap();
+        toml::from_str("[smat]\nenabled=true\nmax_active=2\ntotal_tokens=1\ndeadline_seconds=0")
+            .unwrap();
     assert!(cfg.smat.enabled);
     assert_eq!(cfg.smat.limits.max_active, 2);
+    cfg.smat.limits.validate().unwrap();
+    assert!(
+        !toml::to_string(&cfg.smat.limits)
+            .unwrap()
+            .contains("deadline_seconds")
+    );
     assert!(!crate::config::SubagentsConfig::default().smat.enabled);
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -49,7 +56,7 @@ async fn tool(member: &Activation, call_id: &str, args: Value) -> Value {
 }
 
 #[tokio::test]
-async fn legacy_checkpoint_preserves_usage_without_enforcing_the_old_token_limit() {
+async fn legacy_checkpoint_preserves_usage_without_enforcing_old_run_limits() {
     let dir = tempfile::tempdir().unwrap();
     let host = Arc::new(Host::new(Limits::default()));
     let (tx, mut events) = mpsc::unbounded_channel();
@@ -87,6 +94,8 @@ async fn legacy_checkpoint_preserves_usage_without_enforcing_the_old_token_limit
         let mut legacy = serde_json::to_value(&driver.data).unwrap();
         legacy.as_object_mut().unwrap().remove("tools");
         legacy["run"]["limits"]["total_tokens"] = json!(1);
+        legacy["run"]["limits"]["deadline_seconds"] = json!(1);
+        legacy["run"]["deadline"] = json!(1);
         legacy["run"]["used"] = json!(300_001);
         legacy["run"]["reserved"] = json!(12);
         legacy["reservations"] = json!({"old":12});
@@ -100,11 +109,9 @@ async fn legacy_checkpoint_preserves_usage_without_enforcing_the_old_token_limit
         let (_, driver) = launch(&resume, "root").await.unwrap();
         assert_eq!(driver.data.run.used, 300_001);
         assert_eq!(driver.data.capability(), SubagentCapabilityMode::ReadOnly);
-        assert!(
-            !serde_json::to_string(&driver.data)
-                .unwrap()
-                .contains("total_tokens")
-        );
+        let saved = serde_json::to_string(&driver.data).unwrap();
+        assert!(!saved.contains("total_tokens"));
+        assert!(!saved.contains("deadline"));
         host.stop();
         assert!(driver.run().await.contains("Cancelled"));
         assert!(!host.busy());
@@ -224,6 +231,10 @@ async fn smat_host_runs_one_slot_with_recruiter_retirement_and_cold_wake() {
                 panic!("no spawn for {i}")
             };
             let activation = host.activation(&spawn.id).unwrap();
+            assert!(spawn.prompt.contains("directly to affected peers"));
+            assert!(spawn.prompt.contains("A1 is not a required coordinator"));
+            assert!(spawn.prompt.contains("team_board accept"));
+            assert!(spawn.prompt.contains("cancel_offer"));
             assert_eq!(
                 spawn.runtime_overrides.capability_mode,
                 Some(SubagentCapabilityMode::All)
