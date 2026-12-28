@@ -87,6 +87,8 @@ pub enum ToolInput {
     AskUserQuestion(AskUserQuestionInput),
     #[serde(alias = "SendAgentMessage")]
     SendSubagentMessage(SendSubagentMessageInput),
+    TeamMember(crate::implementations::grok_build::smat::TeamMemberInput),
+    TeamBoard(crate::implementations::grok_build::smat::TeamBoardInput),
     SendFeedback(SendFeedbackInput),
     Desktop(crate::desktop::DesktopInput),
     Lsp(LspToolInput),

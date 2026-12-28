@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "../smat_e2e.rs"]
+mod smat_e2e;
+
 #[derive(Clone)]
 struct RunShellChildTestRunner {
     idle: super::super::residency::IdleSessions,

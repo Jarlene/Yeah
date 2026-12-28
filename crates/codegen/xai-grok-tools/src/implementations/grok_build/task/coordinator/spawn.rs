@@ -19,6 +19,33 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             result_tx,
             mut registered_tx,
         } = command;
+        if request.owner.is_smat() {
+            if request.cancel_token.is_cancelled() {
+                let _ = result_tx.send(rejected_spawn_result(&request.id, "team stopped", true));
+                return;
+            }
+            request.surface_completion = false;
+            request.await_to_completion = true;
+        }
+        if let Some(source_id) = request.resume_from.as_deref()
+            && self.is_smat_session(source_id)
+        {
+            let allowed = self.completed.get(source_id).is_some_and(|source| {
+                matches!((&source.request.owner, &request.owner),
+                    (SubagentOwner::Smat { run_id, member_id, generation },
+                     SubagentOwner::Smat { run_id: run, member_id: member, generation: next })
+                        if run_id == run && member_id == member && next > generation
+                        && request.parent_session_id == source.request.parent_session_id)
+            });
+            if !allowed {
+                let _ = result_tx.send(rejected_spawn_result(
+                    &request.id,
+                    "private team session",
+                    false,
+                ));
+                return;
+            }
+        }
         // Registration is a side channel: a background caller still gets its terminal result on
         // `result_tx`. The scheduler actor needs the signal to tell "admitted" from a pre-start
         // reject before it deletes a one-shot.
@@ -122,7 +149,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                     .awaits_in_foreground()
                     .then(|| tokio::time::Instant::now() + self.config.foreground_budget);
                 let agent_address = xai_message_delivery_core::mint_child_address(
-                    request.owner.is_workflow(),
+                    request.owner.is_private(),
                     uuid::Uuid::new_v4().as_u128(),
                 );
                 self.queued.push_back(QueuedSpawn {
@@ -172,6 +199,13 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         let Some(spawner) = self.active_child_for_session(&request.parent_session_id) else {
             return Ok(None);
         };
+        if spawner.request.owner.is_smat() || request.owner.is_smat() {
+            return Err(rejected_spawn_result(
+                &request.id,
+                "team recruitment must use the root session",
+                false,
+            ));
+        }
         if spawner.cancellation.is_cancelled() {
             // The parent subagent is being torn down, so its late child
             // would be orphaned against the closed scope.

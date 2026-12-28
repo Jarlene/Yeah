@@ -31,6 +31,7 @@ pub mod scheduler;
 pub mod search_replace;
 pub mod send_feedback;
 pub mod send_subagent_message;
+pub mod smat;
 pub(crate) mod storage;
 pub mod task;
 pub mod task_output;

@@ -71,6 +71,7 @@ pub struct AgentBuilder {
     write_file_enabled: bool,
     active_agent_messages_enabled: bool,
     subagents_enabled: bool,
+    smat_tools: Option<Vec<ToolKind>>,
     background_workflows_enabled: bool,
     ask_user_question_enabled: bool,
     subagent_toggle: HashMap<String, bool>,
@@ -327,6 +328,7 @@ impl AgentBuilder {
             write_file_enabled: true,
             active_agent_messages_enabled: false,
             subagents_enabled: false,
+            smat_tools: None,
             background_workflows_enabled: false,
             ask_user_question_enabled: true,
             subagent_toggle: HashMap::new(),
@@ -597,6 +599,11 @@ impl AgentBuilder {
         self.subagents_enabled = enabled;
         self
     }
+    /// Set only for a child holding a session-bound team client.
+    pub fn with_smat_tools(mut self, tools: Option<Vec<ToolKind>>) -> Self {
+        self.smat_tools = tools;
+        self
+    }
     pub fn with_background_workflows_enabled(mut self, enabled: bool) -> Self {
         self.background_workflows_enabled = enabled;
         self
@@ -744,7 +751,7 @@ impl AgentBuilder {
         } else {
             std::collections::HashSet::new()
         };
-        let tool_bridge_builder = if self.mcp_file_input_preparation {
+        let mut tool_bridge_builder = if self.mcp_file_input_preparation {
             ToolBridge::get_builder().with_mcp_file_input_preparation()
         } else {
             ToolBridge::get_builder()
@@ -1004,6 +1011,32 @@ impl AgentBuilder {
             ni.insert("non_interactive".into(), serde_json::Value::Bool(true));
             merge_tool_params(&mut tool_config, &["GrokBuild:ask_user_question"], &ni);
         }
+        if let Some(mut allowed) = self.smat_tools.clone() {
+            use xai_grok_tools::implementations::grok_build::smat;
+            if self.prompt_audience != PromptAudience::Subagent {
+                return Err(AgentBuildError::InvalidConfig(
+                    "only a child session can be a team member".into(),
+                ));
+            }
+            tool_bridge_builder.register::<smat::TeamMemberTool>();
+            tool_bridge_builder.register::<smat::TeamBoardTool>();
+            allowed.retain(|kind| {
+                definition
+                    .capability_mode
+                    .is_some_and(|mode| mode.allows_tool_kind(*kind))
+            });
+            smat::install_team_tools(&mut tool_config, &allowed);
+            // SMAT has no background task handles. Keep commands tied to this activation.
+            let foreground = ["enabled_background", "auto_background_on_timeout"]
+                .into_iter()
+                .map(|key| (key.to_owned(), serde_json::Value::Bool(false)))
+                .collect();
+            merge_tool_params(
+                &mut tool_config,
+                &["GrokBuild:run_terminal_cmd"],
+                &foreground,
+            );
+        }
         if !definition.disallowed_tools.is_empty() {
             let listed = listed_tools(
                 ToolList::Denylist,
@@ -1161,7 +1194,7 @@ impl AgentBuilder {
                 !xai_grok_tools::implementations::grok_build::is_workflow_tool(tool.kind, &tool.id)
             });
         }
-        let use_backend_search = self.backend_search;
+        let use_backend_search = self.backend_search && self.smat_tools.is_none();
         let web_search_enabled = self.web_search_config.is_enabled();
         let (tool_registry_timer, tool_registry_span) = build_await_step!("tool_registry");
         let tool_bridge = ToolBridge::finalize_builder(
@@ -2357,6 +2390,80 @@ mod tests {
             !names.iter().any(|name| name == "workflow"),
             "ordinary subagents must not receive workflow: {names:?}"
         );
+    }
+    #[tokio::test]
+    async fn smat_team_tools_require_a_member_and_respect_file_permissions() {
+        use xai_grok_tools::computer::local::LocalTerminalBackend;
+        use xai_tool_types::SubagentCapabilityMode;
+
+        for (member, capability, can_edit, can_execute) in [
+            (false, SubagentCapabilityMode::ReadOnly, false, false),
+            (true, SubagentCapabilityMode::ReadOnly, false, false),
+            (true, SubagentCapabilityMode::ReadWrite, true, false),
+            (true, SubagentCapabilityMode::Execute, false, true),
+            (true, SubagentCapabilityMode::All, true, true),
+        ] {
+            let mut definition = AgentDefinition::general_purpose();
+            definition.capability_mode = Some(capability);
+            let agent = AgentBuilder::new(
+                std::env::temp_dir(),
+                Arc::new(LocalTerminalBackend::new()),
+                ToolNotificationHandle::noop(),
+            )
+            .from_definition(definition)
+            .with_subagents_enabled(true)
+            .with_active_agent_messages_enabled(true)
+            .with_prompt_audience(PromptAudience::Subagent)
+            .with_smat_tools(member.then(|| {
+                xai_grok_tools::implementations::grok_build::smat::MEMBER_TOOLS
+                    .iter()
+                    .map(|(_, k)| *k)
+                    .collect()
+            }))
+            .build()
+            .await
+            .unwrap();
+            let names: Vec<_> = agent
+                .tool_definitions()
+                .await
+                .into_iter()
+                .map(|tool| tool.function.name)
+                .collect();
+            for tool in ["team_member", "team_board"] {
+                assert_eq!(names.iter().any(|name| name == tool), member, "{names:?}");
+            }
+            if member {
+                assert_eq!(
+                    names.iter().any(|name| name == "write"),
+                    can_edit,
+                    "{names:?}"
+                );
+                assert_eq!(
+                    names.iter().any(|name| name == "run_terminal_command"),
+                    can_execute,
+                    "{names:?}"
+                );
+                assert_eq!(
+                    names.iter().any(|name| name == "search_replace"),
+                    can_edit,
+                    "{names:?}"
+                );
+                assert!(
+                    names.iter().all(|name| matches!(
+                        name.as_str(),
+                        "team_member"
+                            | "team_board"
+                            | "read_file"
+                            | "grep"
+                            | "list_dir"
+                            | "search_replace"
+                            | "write"
+                            | "run_terminal_command"
+                    )),
+                    "{names:?}"
+                );
+            }
+        }
     }
     #[tokio::test]
     async fn workflow_spawned_agent_does_not_receive_workflow() {

@@ -716,7 +716,6 @@ pub(super) trait ForegroundChild {
     /// True when the spawn caller dropped its result receiver while this
     /// child was still treated as turn-blocking (old shell `ParentGone`).
     fn caller_gone(&self) -> bool;
-    fn is_workflow(&self) -> bool;
     fn take_reply(&mut self) -> Option<oneshot::Sender<SubagentResult>>;
     fn mark_backgrounded(&mut self);
     /// Cancel the child's execution (token + active control where present).
@@ -742,10 +741,6 @@ impl ForegroundChild for PendingChild {
 
     fn caller_gone(&self) -> bool {
         !self.handle_only && self.spawn_reply.as_ref().is_some_and(|tx| tx.is_closed())
-    }
-
-    fn is_workflow(&self) -> bool {
-        self.request.owner.is_workflow()
     }
 
     fn take_reply(&mut self) -> Option<oneshot::Sender<SubagentResult>> {
@@ -781,10 +776,6 @@ impl<C: ChildControl> ForegroundChild for ActiveChild<C> {
 
     fn caller_gone(&self) -> bool {
         !self.handle_only && self.spawn_reply.as_ref().is_some_and(|tx| tx.is_closed())
-    }
-
-    fn is_workflow(&self) -> bool {
-        self.request.owner.is_workflow()
     }
 
     fn take_reply(&mut self) -> Option<oneshot::Sender<SubagentResult>> {
@@ -835,10 +826,10 @@ pub(super) fn background_if_caller_gone(child: &mut impl ForegroundChild) {
         return;
     }
     let _ = child.take_reply();
-    if child.is_workflow() {
+    if child.request().owner.is_private() {
         tracing::debug!(
             subagent_id = child.id(),
-            "workflow subagent caller gone; cancelling child",
+            "private subagent caller gone; cancelling child",
         );
         child.cancel();
         return;

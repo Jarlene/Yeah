@@ -100,7 +100,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             return;
         }
         let can_wake = self.completed.get(&subagent_id).is_some_and(|child| {
-            !child.request.owner.is_workflow()
+            !child.request.owner.is_private()
                 && (authorization == WakeAuthorization::ResolvedTarget
                     || matches!(
                         &ingress.request.sender_context,

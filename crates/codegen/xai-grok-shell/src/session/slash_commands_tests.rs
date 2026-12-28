@@ -595,6 +595,7 @@ fn available_commands_orders_builtins_first() {
             "reload-plugins",
             "session-info",
             "feedback",
+            "smat",
             "jaz",
             "deep-research",
             "workflow",
@@ -611,6 +612,24 @@ fn advertised_names(availability: CommandAvailability) -> Vec<String> {
         .into_iter()
         .map(|c| c.name)
         .collect()
+}
+
+#[test]
+fn smat_requires_explicit_root_availability() {
+    let on = CommandAvailability {
+        smat: true,
+        ..Default::default()
+    };
+    assert!(advertised_names(on).iter().any(|name| name == "smat"));
+    assert!(
+        !advertised_names(Default::default())
+            .iter()
+            .any(|name| name == "smat")
+    );
+    assert!(
+        matches!(resolve(vec![text_block("/smat start example")], &[], on, SkillSlashRewrite::default(), &[]),
+        Err(SlashCommandOutcome::Builtin(BuiltinAction::Smat { input })) if input == "start example")
+    );
 }
 
 #[test]

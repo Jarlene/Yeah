@@ -566,7 +566,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                         && self.runner.supports_wake()
                         && self.active.get(&subagent_id).is_some_and(|child| {
                             child.active_messages.is_finalizing()
-                                && !child.request.owner.is_workflow()
+                                && !child.request.owner.is_private()
                                 && !child.cancellation.is_cancelled()
                                 && !child.explicitly_killed
                                 && child.deferred_wake.is_none()
@@ -737,7 +737,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                 id.as_str(),
                 child.agent_address.as_ref().map(|value| value.as_str()),
                 child.request.id.as_str(),
-                child.request.owner.is_workflow(),
+                child.request.owner.is_private(),
                 AddressPresence::Active,
             ))
         } else if let Some(child) = pending {
@@ -745,7 +745,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                 child.request.id.as_str(),
                 child.agent_address.as_ref().map(|value| value.as_str()),
                 child.request.id.as_str(),
-                child.request.owner.is_workflow(),
+                child.request.owner.is_private(),
                 if child.cancellation.is_cancelled() || child.explicitly_killed {
                     AddressPresence::Gone
                 } else {
@@ -757,7 +757,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                 child.request.id.as_str(),
                 child.agent_address.as_ref().map(|value| value.as_str()),
                 child.request.id.as_str(),
-                child.request.owner.is_workflow(),
+                child.request.owner.is_private(),
                 if child.request.cancel_token.is_cancelled() {
                     AddressPresence::Gone
                 } else {
@@ -773,7 +773,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                 } else {
                     child.child_session_id.as_str()
                 },
-                child.request.owner.is_workflow(),
+                child.request.owner.is_private(),
                 AddressPresence::Active,
             ))
         } else if let Some(child) = pending_by_id {
@@ -781,7 +781,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                 child.request.id.as_str(),
                 child.agent_address.as_ref().map(|value| value.as_str()),
                 child.request.id.as_str(),
-                child.request.owner.is_workflow(),
+                child.request.owner.is_private(),
                 AddressPresence::Pending,
             ))
         } else {
@@ -790,7 +790,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                     id.as_str(),
                     child.agent_address.as_ref().map(|value| value.as_str()),
                     child.request.id.as_str(),
-                    child.request.owner.is_workflow(),
+                    child.request.owner.is_private(),
                     AddressPresence::Gone,
                 )
             })
@@ -877,7 +877,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         if self
             .completed
             .get(id)
-            .is_some_and(|child| !child.request.owner.is_workflow())
+            .is_some_and(|child| !child.request.owner.is_private())
         {
             let target = resolved_target
                 .cloned()
@@ -905,13 +905,13 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
     fn spawning_child(&self, id: &str) -> Option<SpawningChild> {
         if let Some(child) = self.pending.get(id) {
             return Some(SpawningChild {
-                workflow: child.request.owner.is_workflow(),
+                workflow: child.request.owner.is_private(),
                 cancelled: child.cancellation.is_cancelled(),
             });
         }
         self.queued.iter().find_map(|queued| {
             (queued.request.id == id).then_some(SpawningChild {
-                workflow: queued.request.owner.is_workflow(),
+                workflow: queued.request.owner.is_private(),
                 cancelled: queued.request.cancel_token.is_cancelled(),
             })
         })
@@ -970,7 +970,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             let _ = respond_to.send(ActiveAgentMessageOutcome::NotFoundOrNotOwned);
             return;
         }
-        if child.request.owner.is_workflow() || child.cancellation.is_cancelled() {
+        if child.request.owner.is_private() || child.cancellation.is_cancelled() {
             let _ = respond_to.send(refused_active_outcome(source));
             return;
         }

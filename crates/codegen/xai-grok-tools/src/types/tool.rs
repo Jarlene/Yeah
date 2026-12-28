@@ -83,6 +83,7 @@ pub enum ToolKind {
     MemoryGet,
     Task,
     ActiveAgentMessage,
+    Team,
     EnterPlan,
     ExitPlan,
     AskUser,

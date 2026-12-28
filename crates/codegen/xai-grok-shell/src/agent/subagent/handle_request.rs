@@ -409,12 +409,58 @@ pub(crate) async fn run_shell_child(
     let spawn_prepare_span = phase_region(SubagentSpawnPhase::SpawnPrepare);
     crate::waterfall::mark(&request.id, crate::waterfall::stage::CHILD_ENTER);
     let attempt_id = Some(attempt_identity.to_string());
-    if request.owner.is_workflow() && cancel_token.is_cancelled() {
+    if (request.owner.is_workflow() || request.owner.is_smat()) && cancel_token.is_cancelled() {
         return child_run_output(
             cancelled_result(&request, "Subagent was cancelled"),
             completion_data,
             None,
         );
+    }
+    let team_member = if request.owner.is_smat() {
+        let Some(member) = ctx
+            .smat
+            .as_ref()
+            .and_then(|host| host.activation(&request.id))
+        else {
+            return child_run_output(
+                failure_result(&request, "SMAT activation expired"),
+                completion_data,
+                None,
+            );
+        };
+        Some(member)
+    } else {
+        None
+    };
+    let parent_dir = session::persistence::session_dir(&SessionInfo {
+        id: acp::SessionId::new(ctx.parent_session_id.clone()),
+        cwd: ctx.parent_cwd.to_string_lossy().to_string(),
+    });
+    let team_owner = match &request.owner {
+        grok_build::task::types::SubagentOwner::Smat {
+            run_id, member_id, ..
+        } => Some(format!("{run_id}/{member_id}")),
+        _ => None,
+    };
+    if let Some(source) = request
+        .resume_from
+        .as_deref()
+        .filter(|s| xai_tool_types::is_not_sentinel(s))
+    {
+        let marker = parent_dir.join("subagents").join(source).join("smat");
+        let valid = match session::workflow::store::read_bounded_nofollow(&marker, 256) {
+            Ok(bytes) => team_owner
+                .as_ref()
+                .is_some_and(|owner| owner.as_bytes() == bytes),
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound && team_owner.is_none(),
+        };
+        if !valid {
+            return child_run_output(
+                failure_result(&request, "Cannot cross team ownership on resume"),
+                completion_data,
+                None,
+            );
+        }
     }
     let resume_source = if is_wake {
         #[cfg(test)]
@@ -926,10 +972,7 @@ pub(crate) async fn run_shell_child(
     if let Err(e) = crate::util::grok_home::ensure_sessions_cwd_dir(&child_session_info.cwd) {
         tracing::warn!(?e, "failed to ensure sessions cwd dir for subagent session");
     }
-    let parent_session_dir = session::persistence::session_dir(&SessionInfo {
-        id: acp::SessionId::new(ctx.parent_session_id.clone()),
-        cwd: ctx.parent_cwd.to_string_lossy().to_string(),
-    });
+    let parent_session_dir = parent_dir;
     #[cfg(test)]
     let subagent_meta_dir = ctx
         .run_shell_child_harness
@@ -943,6 +986,24 @@ pub(crate) async fn run_shell_child(
         .unwrap_or_else(|| parent_session_dir.join("subagents").join(&subagent_id));
     #[cfg(not(test))]
     let subagent_meta_dir = parent_session_dir.join("subagents").join(&subagent_id);
+    if let (Some(member), Some(owner)) = (&team_member, &team_owner) {
+        if Path::new(&child_session_info.cwd) != member.root
+            || std::fs::create_dir_all(&subagent_meta_dir)
+                .and_then(|()| {
+                    session::storage::write_bytes_atomic(
+                        &subagent_meta_dir.join("smat"),
+                        owner.as_bytes(),
+                    )
+                })
+                .is_err()
+        {
+            return child_run_output(
+                failure_result(&request, "SMAT workspace or owner marker unavailable"),
+                completion_data,
+                None,
+            );
+        }
+    }
     let context_bootstrap_span = region!(
         "subagent_spawn.context_bootstrap",
         Parent::Explicit(spawn_prepare_span.span())
@@ -1174,6 +1235,7 @@ pub(crate) async fn run_shell_child(
     )
     .with_hunk_tracking_enabled(ctx.hunk_tracking_enabled);
     tool_ctx.subagent_event_tx = Some(ctx.subagent_event_tx.clone());
+    tool_ctx.team_member = team_member;
     let active_agent_messages_enabled = ctx.active_agent_messages_enabled
         && agent_message_sender.is_some()
         && definition
@@ -2420,6 +2482,7 @@ pub(crate) async fn run_shell_child(
     {
         idle.park(child_init, child_thread, parent.clone(), policy);
     } else {
+        let persistence_tx = child_handle.persistence_tx.clone();
         let _ = child_handle.cmd_tx.send(SessionCommand::Shutdown(
             crate::session::ShutdownKind::Graceful,
         ));
@@ -2430,6 +2493,20 @@ pub(crate) async fn run_shell_child(
                 child_session_id = %child_session_id.0,
                 "completed child actor did not exit before the teardown bound"
             );
+        } else {
+            // Session-end hooks enqueue updates after FlushComplete. Publish a
+            // resumable child only after those writes reach the summary too.
+            let (respond_to, ack) = oneshot::channel();
+            if persistence_tx
+                .send(session::persistence::PersistenceMsg::FlushAndAck { respond_to })
+                .is_err()
+                || !matches!(
+                    tokio::time::timeout(CHILD_COMPLETION_FLUSH_TIMEOUT, ack).await,
+                    Ok(Ok(Ok(())))
+                )
+            {
+                tracing::warn!(subagent_id = %request.id, "final child summary flush failed");
+            }
         }
     }
     ctx.workspace_ops

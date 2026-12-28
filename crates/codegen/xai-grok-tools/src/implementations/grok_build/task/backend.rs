@@ -507,7 +507,7 @@ impl SubagentBackend for ChannelBackend {
             request.parent_session_id = parent_session_id.to_owned();
         }
         let (respond_to, response_rx) = oneshot::channel();
-        let cancel_on_receiver_drop = request.owner.is_workflow();
+        let cancel_on_receiver_drop = request.owner.is_private();
         let cancel_token = request.cancel_token.clone();
         self.tx
             .event_sender()

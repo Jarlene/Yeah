@@ -43,6 +43,7 @@ pub(crate) enum BuiltinGate {
     Plugins,
     Goal,
     Jaz,
+    Smat,
     WorkflowLaunches,
     WorkflowManagement,
 }
@@ -253,6 +254,20 @@ pub(super) const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         },
     },
     BuiltinCommand {
+        name: "smat",
+        description: "Manage an agent team (inherits workspace and terminal access by default)",
+        argument_hint: Some(
+            "start [--read-only | --isolated] <goal> | status | board | stop | resume <id>",
+        ),
+        aliases: &[],
+        model_authored_eligibility: ModelAuthoredEligibility::Denied,
+        gate: BuiltinGate::Smat,
+        workflow_projection: WorkflowProjection::None,
+        resolve: |args| BuiltinAction::Smat {
+            input: args.trim().to_owned(),
+        },
+    },
+    BuiltinCommand {
         name: "jaz",
         description: "Open the Jaz coding console or run a Jaz task",
         argument_hint: Some("[task | js | code <JavaScript> | vars | clear | exit]"),
@@ -401,6 +416,7 @@ pub(crate) struct CommandAvailability {
     pub plugins: bool,
     pub goal: bool,
     pub jaz: bool,
+    pub smat: bool,
     pub workflows: bool,
     pub workflow_management: bool,
 }
@@ -417,6 +433,7 @@ impl CommandAvailability {
             BuiltinGate::Plugins => self.plugins,
             BuiltinGate::Goal => self.goal,
             BuiltinGate::Jaz => self.jaz,
+            BuiltinGate::Smat => self.smat,
             BuiltinGate::WorkflowLaunches => self.workflows,
             BuiltinGate::WorkflowManagement => self.workflows || self.workflow_management,
         }
@@ -432,6 +449,7 @@ impl CommandAvailability {
             plugins: true,
             goal: true,
             jaz: true,
+            smat: true,
             workflows: true,
             workflow_management: true,
         }
@@ -1267,6 +1285,9 @@ pub(super) enum BuiltinAction {
     GoalPause,
     GoalResume,
     GoalClear,
+    Smat {
+        input: String,
+    },
     Jaz {
         input: String,
     },
@@ -1312,6 +1333,7 @@ impl BuiltinAction {
             | BuiltinAction::GoalResume
             | BuiltinAction::GoalClear => "goal",
             BuiltinAction::Jaz { .. } => "jaz",
+            BuiltinAction::Smat { .. } => "smat",
             BuiltinAction::DeepResearch { .. } => "deep-research",
             BuiltinAction::WorkflowManage { .. } => "workflow",
             BuiltinAction::WorkflowLaunch { .. } => "workflow",
@@ -1345,7 +1367,7 @@ impl BuiltinAction {
             | BuiltinAction::GoalPause
             | BuiltinAction::GoalResume
             | BuiltinAction::GoalClear => false,
-            BuiltinAction::Jaz { input } => !input.is_empty(),
+            BuiltinAction::Jaz { input } | BuiltinAction::Smat { input } => !input.is_empty(),
             BuiltinAction::DeepResearch { .. } => true,
             BuiltinAction::WorkflowManage { .. } => true,
             BuiltinAction::WorkflowLaunch { input, .. } => !input.is_empty(),

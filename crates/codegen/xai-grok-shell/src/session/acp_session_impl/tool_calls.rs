@@ -418,13 +418,37 @@ impl SessionActor {
     )]
     pub(super) async fn execute_tool_calls(
         &self,
-        tool_calls: Vec<crate::sampling::types::ToolCallResponse>,
+        mut tool_calls: Vec<crate::sampling::types::ToolCallResponse>,
         requested_model: Option<String>,
     ) -> Result<ToolLoop, acp::Error> {
         if let Some(model) = requested_model.as_deref() {
             tracing::Span::current().record("model_id", model);
         }
         let mut final_result: Option<ToolLoop> = None;
+        if let Some(member) = &self.tool_context.team_member {
+            let mut inherit = false;
+            for call in tool_calls
+                .iter_mut()
+                .filter(|c| c.function.name == "team_member")
+            {
+                let Ok(serde_json::Value::Object(mut args)) =
+                    serde_json::from_str(&call.function.arguments)
+                else {
+                    continue;
+                };
+                // Some providers omit the discriminator. Only a direct message has
+                // this exact shape. Keep normal validation and authorization below.
+                if args.len() == 2 && args.contains_key("target") && args.contains_key("body") {
+                    args.insert("op".into(), json!("send"));
+                    call.function.arguments = serde_json::Value::Object(args).to_string();
+                } else if args.get("op").and_then(|v| v.as_str()) == Some("recruit") {
+                    inherit = true;
+                }
+            }
+            if inherit {
+                member.snapshot(&self.chat_state_handle.get_conversation().await);
+            }
+        }
         let mut deferred_followups: Vec<ConversationItem> = Vec::new();
         let tool_calls = self.reject_excess_media_gen_calls(tool_calls).await?;
         if !tool_calls.is_empty() {
@@ -598,6 +622,7 @@ impl SessionActor {
                     .contains(crate::session::mcp_servers::MCP_TOOL_NAME_DELIMITER)
         });
         let mut approved: Vec<PreparedToolCall> = Vec::new();
+        let batched = tool_calls.len() > 1;
         let mut mcp_file_budget = mcp_file_input::McpFileBatchBudget::default();
         for call in tool_calls.into_iter() {
             if final_result.is_some() {
@@ -645,7 +670,25 @@ impl SessionActor {
                 .await?
             {
                 Ok(prepared) => {
-                    if let Err(error) = mcp_file_budget.admit(&prepared) {
+                    // Only lifecycle transitions close the current turn. Preserve sibling
+                    // calls, especially a final send batched with wait or retire.
+                    if batched
+                        && prepared.tool_name == "team_member"
+                        && matches!(
+                            prepared
+                                .authored_arguments()
+                                .get("op")
+                                .and_then(|v| v.as_str()),
+                            Some("wait" | "retire")
+                        )
+                    {
+                        self.handle_tool_not_executed(
+                            &prepared.call_id,
+                            &prepared.tool_call_id,
+                            "Retry wait or retire alone after checking the other results. Do not resend successful messages.".into(),
+                        ).await?;
+                        self.events.tool_finished();
+                    } else if let Err(error) = mcp_file_budget.admit(&prepared) {
                         self.handle_tool_not_executed(
                             &prepared.call_id,
                             &prepared.tool_call_id,
@@ -1818,6 +1861,17 @@ impl SessionActor {
                     coercion_note = None;
                 }
             }
+        }
+        if let Some(member) = &self.tool_context.team_member
+            && !member.allows(&tool_input)
+        {
+            self.handle_tool_not_executed(
+                &call.id,
+                &tool_call_id,
+                "Tool or path outside this SMAT member's permissions".into(),
+            )
+            .await?;
+            return Ok(Err(ToolLoop::Continue));
         }
         let access_kind = access_kind_for_resolved_tool(&resolved_tool_name, &tool_input);
         let plan_gate = plan_mode_edit_gate(&self.plan_mode.lock(), &tool_input, &access_kind);

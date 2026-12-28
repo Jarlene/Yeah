@@ -20,6 +20,8 @@ impl From<&crate::types::ToolInput> for AccessKind {
                 path: g.path.clone(),
                 glob: g.include.clone(),
             },
+            // Only issued by a bound team session. These update its own run state.
+            ToolInput::TeamBoard(_) | ToolInput::TeamMember(_) => AccessKind::Read(None),
             ToolInput::TodoWrite(_)
             | ToolInput::TaskOutput(_)
             | ToolInput::WaitTasks(_)

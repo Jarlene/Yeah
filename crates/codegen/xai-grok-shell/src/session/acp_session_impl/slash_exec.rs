@@ -1,6 +1,59 @@
 use super::*;
 
 impl SessionActor {
+    async fn smat_command(self: &Arc<Self>, input: &str) -> Result<String, String> {
+        use xai_grok_tools::implementations::grok_build::task::backend::ChannelBackend;
+        let host = self.tool_context.smat.as_ref().ok_or("SMAT disabled")?;
+        match input {
+            "board" | "status" => return Ok(host.inspect(input)),
+            "stop" => {
+                host.stop();
+                return Ok(if host.busy() {
+                    "Stopping SMAT…".into()
+                } else {
+                    host.inspect("status")
+                });
+            }
+            _ if input.starts_with("start ") || input.starts_with("resume ") => {}
+            _ => return Ok(crate::session::smat::USAGE.into()),
+        }
+        if !self.command_availability().await.smat {
+            return Err("SMAT requires Task access".into());
+        }
+        let parent = self.session_id_string();
+        let tx = self
+            .tool_context
+            .subagent_event_tx
+            .clone()
+            .ok_or("No subagent coordinator")?;
+        let dir = crate::session::persistence::ensure_owner_only_session_dir(&self.session_info)
+            .map_err(|e| e.to_string())?;
+        let tools = crate::session::smat::root_tools(
+            &self.tool_bridge_handle(),
+            self.plan_mode.lock().is_active(),
+        );
+        let (message, driver) = host
+            .launch(
+                input,
+                parent.clone(),
+                dir,
+                self.tool_context.cwd.to_path_buf(),
+                ChannelBackend::for_session(tx, parent),
+                tools,
+            )
+            .await?;
+        let session = Arc::downgrade(self);
+        tokio::task::spawn_local(async move {
+            let report = driver.run().await;
+            if let Some(session) = session.upgrade() {
+                session
+                    .send_host_turn_slash_command_output(&format!("\n{report}\n"))
+                    .await;
+            }
+        });
+        Ok(message)
+    }
+
     /// Execute a built-in slash command (e.g. `/compact`, `/yolo`).
     pub(super) async fn execute_builtin_slash_command(
         self: &Arc<Self>,
@@ -753,6 +806,14 @@ impl SessionActor {
             // The turn then flows through to model inference instead of ending immediately
             BuiltinAction::GoalSet { .. } => {
                 unreachable!("GoalSet is intercepted in handle_prompt")
+            }
+            BuiltinAction::Smat { input } => {
+                let message = self
+                    .smat_command(&input)
+                    .await
+                    .unwrap_or_else(|e| format!("SMAT: {e}"));
+                self.send_host_turn_slash_command_output(&message).await;
+                ok_end_turn(0, None)
             }
             BuiltinAction::Jaz { input } => self.execute_jaz_command(&input).await,
             BuiltinAction::DeepResearch { query } => {

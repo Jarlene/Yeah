@@ -43,13 +43,13 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             return;
         }
         if let Some(child) = self.completed.get(&id) {
-            let snapshot = (!child.request.owner.is_workflow())
+            let snapshot = (!child.request.owner.is_private())
                 .then(|| self.completed_snapshot_for_query(child));
             let _ = respond_to.send(snapshot);
             return;
         }
         if let Some(child) = self.active.get(&id) {
-            if child.request.owner.is_workflow() {
+            if child.request.owner.is_private() {
                 let _ = respond_to.send(None);
                 return;
             }
@@ -61,7 +61,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             return;
         }
         if let Some(child) = self.pending.get(&id) {
-            if child.request.owner.is_workflow() {
+            if child.request.owner.is_private() {
                 let _ = respond_to.send(None);
                 return;
             }
@@ -131,12 +131,12 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
     pub(super) fn ready_snapshot(&self, id: &str) -> Option<SubagentSnapshot> {
         self.completed
             .get(id)
-            .filter(|child| !child.request.owner.is_workflow())
+            .filter(|child| !child.request.owner.is_private())
             .map(|child| self.completed_snapshot_for_query(child))
             .or_else(|| {
                 self.pending
                     .get(id)
-                    .filter(|child| !child.request.owner.is_workflow())
+                    .filter(|child| !child.request.owner.is_private())
                     .map(pending_snapshot)
             })
             .or_else(|| {
@@ -144,7 +144,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
                     .iter()
                     // Workflow spawns never queue; the filter matches the
                     // completed/pending arms above should that ever bend.
-                    .find(|queued| queued.request.id == id && !queued.request.owner.is_workflow())
+                    .find(|queued| queued.request.id == id && !queued.request.owner.is_private())
                     .map(|queued| queued_snapshot(&queued.request, queued.queued_at.into_std()))
             })
     }
@@ -160,7 +160,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             .filter(|child| {
                 self.graph
                     .is_reachable_from(&child.request.id, &parent_session_id)
-                    && !child.request.owner.is_workflow()
+                    && !child.request.owner.is_private()
             })
             .map(|child| child.request.id.clone())
             .collect();

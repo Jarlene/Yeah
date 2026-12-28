@@ -1311,6 +1311,10 @@ impl SessionActor {
             plugins: self.plugin_registry.borrow().is_some(),
             goal,
             jaz: self.jaz_available(),
+            smat: self.tool_context.smat.is_some()
+                && tool_names
+                    .iter()
+                    .any(|n| n == "spawn_subagent" || n == "task"),
             workflows: tool_names.iter().any(|n| {
                 n == xai_grok_tools::implementations::grok_build::workflow::WORKFLOW_TOOL_NAME
             }),
@@ -1335,6 +1339,14 @@ impl SessionActor {
         self.workflow_manager.lock().await.tracker()
     }
     pub(crate) async fn is_busy(&self) -> bool {
+        if self
+            .tool_context
+            .smat
+            .as_ref()
+            .is_some_and(|host| host.busy())
+        {
+            return true;
+        }
         if self.active_work.load(std::sync::atomic::Ordering::Acquire) > 0 {
             return true;
         }
