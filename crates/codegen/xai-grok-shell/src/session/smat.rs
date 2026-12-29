@@ -69,6 +69,7 @@ pub(crate) struct Host {
 
 #[derive(Clone)]
 pub(crate) struct Activation {
+    host: std::sync::Weak<Host>,
     pub(crate) client: TeamClient,
     pub(crate) root: PathBuf,
     events: mpsc::Sender<Event>,
@@ -85,6 +86,12 @@ enum Event {
 }
 
 impl Activation {
+    pub(crate) fn capacity_reminder(&self, turn: usize) -> Option<String> {
+        let host = self.host.upgrade()?;
+        let capacity = host.view.lock().latest.as_ref()?.capacity();
+        Some(capacity.reminder(turn))
+    }
+
     pub(crate) fn take_notification(&self) -> bool {
         self.notification.swap(false, Ordering::AcqRel)
     }
@@ -551,6 +558,7 @@ impl Driver {
         };
         let (sender, rx) = mpsc::channel(16);
         let activation = Activation {
+            host: Arc::downgrade(&self.host),
             client: TeamClient::new(sender, self.data.allowed().to_vec()),
             root: root.clone(),
             events,
@@ -562,16 +570,19 @@ impl Driver {
         };
         let prompt = format!(
             "You are peer {} in an SMAT team. Goal: {}\nYour handoff: {}\nWorkspace: {}. {}\n\
-            Every member can organize work. A1 is not a required coordinator. Do not route decisions through the recruiter. \
+            Every member, including A2 and later recruits, shares A1's responsibility to split work and recruit peers. Act without waiting for approval from your recruiter. \
+            On each assignment, first identify independently verifiable subtasks that can run in parallel with your own work. \
+            Keep looking for new work during execution. Repeat this check after every message, task change, blocker or wake.\n\
             At start, on wake, when blocked and before retiring: check team_member list and inbox, then team_board search for claims and contracts. \
             Current claim owner and version supersede the initial handoff. Use explicit op names. \
-            A1 and every recruit: at initial planning and whenever new work appears, recruit one peer per independent, unclaimed task by default. \
-            Check the board first. For each new deliverable, call team_member with op=recruit before starting it yourself. \
+            Before recruiting, check team_board for overlapping scope even under different keys. If already claimed, contact the owner and skip duplicate recruitment. \
+            For independent, unclaimed subtasks, recruit one peer per task by default. Call team_member with op=recruit before starting that work yourself. \
+            For example, A2 can keep parser implementation and recruit a peer for edge tests against the agreed API. \
             Give the recruit a stable claim_key, scope, dependencies, acceptance check and who needs the result. Example:\n\
             {{\"op\":\"recruit\",\"claim_key\":\"parser/edge-tests\",\"handoff\":\"Own tests/parser.rs only. Cover empty input against the agreed parser API. Run cargo test parser and report failures to the parser owner.\"}}\n\
             Recruit directly without first claiming that work yourself. A queued recruit already owns the task. Continue other work or wait to free a slot. \
-            Execute your own assignment. Keep tiny or tightly coupled steps together and never pass your entire assignment down unchanged. \
-            If a claim exists, contact its owner. If recruitment capacity is exhausted, use an available peer or handle unclaimed work yourself. \
+            Complete your retained scope and verify the combined result. Keep tiny or tightly coupled steps together and never pass your entire assignment down unchanged. \
+            If recruitment capacity is exhausted, use an available peer or handle unclaimed work yourself. \
             Claim only your own unclaimed scope with team_board post(kind=claim,key,body). Recruits have equal authority and survive their recruiters.\n\
             Rebalance when overloaded, blocked or idle. Pause edits on the scope before offering it. \
             Use team_board offer(note_id,expected_version,target?,handoff) for an existing claim. Include progress, files, blockers, \

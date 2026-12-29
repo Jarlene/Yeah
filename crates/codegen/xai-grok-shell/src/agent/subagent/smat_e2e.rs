@@ -200,6 +200,11 @@ async fn exercise_child(read_only: bool) {
                 "{}",
                 server.request_log_summary()
             );
+            for turn in &turns {
+                let input = turn["input"].to_string();
+                assert_eq!(input.matches("SMAT capacity:").count(), 1);
+                assert!(input.contains("1/1 active, 0 free slots"));
+            }
             assert!(host.inspect("board").contains(&evidence));
             // Each scripted response bills 30 tokens. Retire must end the turn immediately.
             assert!(
