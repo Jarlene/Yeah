@@ -7,7 +7,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-const MEMBER_TEXT_BYTES: usize = 4096;
 const MAX_WAIT_SECONDS: u64 = 7 * 24 * 3600;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,7 +262,67 @@ pub(crate) struct Run {
     receipts: BTreeMap<String, Receipt>,
 }
 
+#[derive(Serialize)]
+pub(super) struct Capacity {
+    max_active: usize,
+    active: usize,
+    available_slots: usize,
+    queued: usize,
+    max_members: usize,
+    remaining_members: usize,
+    remaining_attempts: usize,
+}
+
+impl Capacity {
+    fn can_recruit(&self) -> bool {
+        self.remaining_members > 0 && self.remaining_attempts > self.queued
+    }
+
+    pub(super) fn reminder(&self, turn: usize) -> String {
+        let mut text = format!(
+            "SMAT capacity: {}/{} active, {} free slots, {} queued, {}/{} member places left, {} attempts left (queued starts count first).",
+            self.active,
+            self.max_active,
+            self.available_slots,
+            self.queued,
+            self.remaining_members,
+            self.max_members,
+            self.remaining_attempts
+        );
+        if !self.can_recruit() {
+            text.push_str(" Recruitment unavailable. Coordinate with existing peers.");
+        } else if self.available_slots.saturating_sub(self.queued) * 2 >= self.max_active
+            && turn % 5 == 1
+        {
+            text.push_str(" Reassess your remaining work now. If there are multiple independent deliverables, keep one and recruit peers for the others after checking claims. Do not split tightly coupled steps just to fill slots.");
+        }
+        text
+    }
+}
+
 impl Run {
+    pub(super) fn capacity(&self) -> Capacity {
+        let active = self
+            .members
+            .values()
+            .filter(|m| m.state.in_flight())
+            .count();
+        let queued = self
+            .members
+            .values()
+            .filter(|m| m.state == MemberState::Queued)
+            .count();
+        Capacity {
+            max_active: self.limits.max_active,
+            active,
+            available_slots: self.limits.max_active.saturating_sub(active),
+            queued,
+            max_members: self.limits.max_members,
+            remaining_members: self.limits.max_members.saturating_sub(self.members.len()),
+            remaining_attempts: self.limits.max_attempts.saturating_sub(self.attempts),
+        }
+    }
+
     pub(crate) fn new(
         run_id: String,
         root_session_id: String,
@@ -296,12 +355,7 @@ impl Run {
         self.tick(now);
         if self.status != RunStatus::Running
             || self.attempts >= self.limits.max_attempts
-            || self
-                .members
-                .values()
-                .filter(|m| m.state.in_flight())
-                .count()
-                >= self.limits.max_active
+            || self.capacity().available_slots == 0
         {
             return None;
         }
@@ -321,7 +375,7 @@ impl Run {
         id: &str,
         generation: u64,
         success: bool,
-        mut summary: String,
+        summary: String,
         now: u64,
     ) -> Result<(), String> {
         let member = self.members.get_mut(id).ok_or("forbidden")?;
@@ -342,7 +396,6 @@ impl Run {
             }
         } else {
             if !success || member.state != MemberState::Retiring {
-                summary.truncate(summary.floor_char_boundary(MEMBER_TEXT_BYTES));
                 member.summary = summary;
                 member.outcome = if success { "completed" } else { "failed" }.into();
             }
@@ -524,15 +577,12 @@ impl Run {
         );
         if self.status == RunStatus::Running {
             let count = |state| self.members.values().filter(|m| m.state == state).count();
-            let active = self
-                .members
-                .values()
-                .filter(|m| m.state.in_flight())
-                .count();
+            let capacity = self.capacity();
             report.push_str(&format!(
-                "{active}/{} active · {} queued · {} waiting",
-                self.limits.max_active,
-                count(MemberState::Queued),
+                "{}/{} active · {} queued · {} waiting",
+                capacity.active,
+                capacity.max_active,
+                capacity.queued,
                 count(MemberState::Waiting),
             ));
         }
@@ -691,16 +741,9 @@ enum Operation {
     },
 }
 
-fn check_board_text(text: &str) -> Result<(), String> {
+fn check_text(text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("expected non-empty text".into());
-    }
-    Ok(())
-}
-
-fn check_member_text(text: &str) -> Result<(), String> {
-    if text.trim().is_empty() || text.len() > MEMBER_TEXT_BYTES {
-        return Err("expected non-empty text of at most 4096 bytes".into());
     }
     Ok(())
 }
@@ -748,9 +791,6 @@ impl Run {
         fields.sort_keys();
         let key = format!("{member_id}:{generation}:{call_id}");
         let encoded = serde_json::to_vec(&args).map_err(|e| e.to_string())?;
-        if matches!(op, "recruit" | "wait" | "wake" | "retire") && encoded.len() > 16 * 1024 {
-            return Err("operation exceeds 16 KiB".into());
-        }
         let digest = blake3::hash(&encoded).to_hex().to_string();
         if let Some(receipt) = self.receipts.get(&key) {
             return if receipt.digest == digest {
@@ -824,12 +864,12 @@ impl Run {
                     })
                     .collect();
                 return Ok(
-                    json!({"member_id":member_id,"members":members,"offers":offers,
+                    json!({"member_id":member_id,"members":members,"offers":offers,"capacity":self.capacity(),
                         "signal_seq":member.signal_seq,"unread":member.has_unread()}),
                 );
             }
             Operation::Send { target, body } => {
-                check_board_text(&body)?;
+                check_text(&body)?;
                 if target == member_id {
                     return Err("cannot send to self".into());
                 }
@@ -863,20 +903,13 @@ impl Run {
                 context,
                 claim_key,
             } => {
-                check_member_text(&handoff)?;
+                check_text(&handoff)?;
                 let inherit = match context.as_deref().unwrap_or("fresh") {
                     "inherit" => true,
                     "fresh" => false,
                     _ => return Err("context must be fresh or inherit".into()),
                 };
-                let queued = self
-                    .members
-                    .values()
-                    .filter(|m| m.state == MemberState::Queued)
-                    .count();
-                if self.members.len() >= self.limits.max_members
-                    || self.attempts + queued >= self.limits.max_attempts
-                {
+                if !self.capacity().can_recruit() {
                     return Err("budget_exhausted".into());
                 }
                 let id = format!("A{}", self.members.len() + 1);
@@ -900,7 +933,7 @@ impl Run {
                 timeout_s,
                 seen_signal_seq,
             } => {
-                check_member_text(&reason)?;
+                check_text(&reason)?;
                 if !(1..=MAX_WAIT_SECONDS).contains(&timeout_s)
                     || seen_signal_seq > member.signal_seq
                 {
@@ -923,7 +956,7 @@ impl Run {
                 mut reason,
                 refs,
             } => {
-                check_member_text(&reason)?;
+                check_text(&reason)?;
                 check_refs(&refs)?;
                 if member_id == target {
                     return Err("cannot wake self".into());
@@ -954,14 +987,10 @@ impl Run {
                             .into(),
                     );
                 }
-                check_member_text(&summary)?;
+                check_text(&summary)?;
                 check_refs(&refs)?;
-                if !matches!(outcome.as_str(), "completed" | "partial" | "failed")
-                    || remaining
-                        .as_ref()
-                        .is_some_and(|s| s.len() > MEMBER_TEXT_BYTES)
-                {
-                    return Err("invalid outcome or remaining work".into());
+                if !matches!(outcome.as_str(), "completed" | "partial" | "failed") {
+                    return Err("invalid outcome".into());
                 }
                 let own = self.members.get_mut(member_id).ok_or("forbidden")?;
                 own.state = MemberState::Retiring;
@@ -977,7 +1006,7 @@ impl Run {
                 target,
                 handoff,
             } => {
-                check_board_text(&handoff)?;
+                check_text(&handoff)?;
                 if let Some(id) = &target {
                     if id == member_id {
                         return Err("cannot offer a claim to self".into());
@@ -1028,7 +1057,7 @@ impl Run {
                     Operation::Decline { reason, .. }
                         if offer.target.as_deref() == Some(member_id) =>
                     {
-                        check_board_text(reason)?;
+                        check_text(reason)?;
                         (owner, format!("declined: {reason}"))
                     }
                     Operation::Accept { .. }
@@ -1069,7 +1098,7 @@ impl Run {
                 body,
                 refs,
             } => {
-                check_board_text(&body)?;
+                check_text(&body)?;
                 self.revise(member_id, note_id, expected_version, |note| {
                     note.body = body;
                     if let Some(items) = refs {
@@ -1083,7 +1112,7 @@ impl Run {
                 expected_version,
                 reason,
             } => {
-                check_board_text(&reason)?;
+                check_text(&reason)?;
                 self.revise(member_id, note_id, expected_version, |note| {
                     if note
                         .owner
@@ -1118,7 +1147,7 @@ impl Run {
         refs: Vec<String>,
     ) -> Result<Value, String> {
         check_kind(&kind)?;
-        check_board_text(&body)?;
+        check_text(&body)?;
         let key = key.map(|key| key.trim().to_string());
         if key.as_ref().is_some_and(String::is_empty) {
             return Err("invalid note key".into());
@@ -1281,6 +1310,38 @@ mod tests {
     fn call(run: &mut Run, member: &Member, id: &str, op: &str, args: Value) -> Value {
         run.apply(&member.id, member.generation, id, op, args, 1)
             .unwrap()
+    }
+
+    #[test]
+    fn live_capacity_reserves_queued_starts_and_spaces_recruitment_hints() {
+        let mut run = team();
+        run.limits.max_attempts = 3;
+        let a = run.dispatch(1).unwrap();
+        let list = call(&mut run, &a, "list", "list", json!({}));
+        assert_eq!(
+            list["capacity"],
+            json!({
+                "max_active":4, "active":1, "available_slots":3, "queued":0,
+                "max_members":12, "remaining_members":11, "remaining_attempts":2
+            })
+        );
+        let nudges = |r: &Run, turn| r.capacity().reminder(turn).contains("Reassess");
+        assert!(nudges(&run, 1));
+        assert!((2..=5).all(|turn| !nudges(&run, turn)));
+        assert!(nudges(&run, 6));
+        call(&mut run, &a, "one", "recruit", json!({"handoff":"one"}));
+        call(&mut run, &a, "two", "recruit", json!({"handoff":"two"}));
+        let list = call(&mut run, &a, "updated", "list", json!({}));
+        assert_eq!(list["capacity"]["queued"], 2);
+        assert_eq!(list["capacity"]["remaining_members"], 9);
+        assert!(!run.capacity().can_recruit());
+        assert!(!nudges(&run, 6));
+        run.limits.max_attempts = 10;
+        assert!(!nudges(&run, 6));
+        run.dispatch(1).unwrap();
+        run.dispatch(1).unwrap();
+        assert_eq!(run.capacity().available_slots, 1);
+        assert!(!nudges(&run, 6));
     }
 
     #[test]
@@ -1933,6 +1994,65 @@ mod tests {
         assert_eq!(resumed.id, a.id);
         assert_eq!(resumed.generation, 2);
         assert!(!run.summary().contains("s remaining"));
+    }
+
+    #[test]
+    fn long_member_text_survives_handoff_wake_and_completion() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        let text = "核对接口并补充边界测试。\n".repeat(600);
+        assert!(text.len() > 16 * 1024);
+        assert!(
+            run.apply(
+                "A1",
+                a.generation,
+                "empty",
+                "recruit",
+                json!({"handoff":"  "}),
+                1
+            )
+            .is_err()
+        );
+        call(&mut run, &a, "r", "recruit", json!({"handoff":text}));
+        let b = run.dispatch(1).unwrap();
+        assert_eq!(b.handoff, text);
+        call(
+            &mut run,
+            &a,
+            "w",
+            "wait",
+            json!({"reason":text,"timeout_s":60,"seen_signal_seq":0}),
+        );
+        assert_eq!(run.members["A1"].summary, text);
+        run.complete("A1", a.generation, true, String::new(), 1)
+            .unwrap();
+        call(
+            &mut run,
+            &b,
+            "wake",
+            "wake",
+            json!({"target":"A1","reason":text}),
+        );
+        let resumed = run.dispatch(2).unwrap();
+        assert_eq!(resumed.signals, [format!("A2: {text}")]);
+        call(
+            &mut run,
+            &b,
+            "done",
+            "retire",
+            json!({"outcome":"partial","summary":text,"remaining":text}),
+        );
+        run.complete("A2", b.generation, true, String::new(), 2)
+            .unwrap();
+        run.complete("A1", resumed.generation, true, text.clone(), 2)
+            .unwrap();
+        let saved: Run = serde_json::from_slice(&serde_json::to_vec(&run).unwrap()).unwrap();
+        assert_eq!(saved.members["A1"].summary, text);
+        assert_eq!(saved.members["A2"].summary, text);
+        assert_eq!(
+            saved.members["A2"].remaining.as_deref(),
+            Some(text.as_str())
+        );
     }
 
     #[test]

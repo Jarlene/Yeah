@@ -220,11 +220,14 @@ async fn active_peer_receives_one_reminder_for_multiple_messages() {
             panic!("missing A1")
         };
         let first = host.activation(&a.id).unwrap();
+        assert!(first.capacity_reminder(1).unwrap().contains("1/2 active"));
         tool(&first, "recruit", json!({"op":"recruit","handoff":"check"})).await;
         let Some(SubagentEvent::Spawn(b)) = events.recv().await else {
             panic!("missing A2")
         };
         let second = host.activation(&b.id).unwrap();
+        assert!(first.capacity_reminder(2).unwrap().contains("2/2 active"));
+        assert_eq!(first.capacity_reminder(2), second.capacity_reminder(1));
         assert!(!second.take_notification());
         for id in ["one", "two"] {
             tool(&first, id, json!({"op":"send","target":"A2","body":id})).await;
@@ -293,12 +296,18 @@ async fn smat_host_runs_one_slot_with_recruiter_retirement_and_cold_wake() {
             };
             let activation = host.activation(&spawn.id).unwrap();
             assert!(spawn.prompt.contains("directly to affected peers"));
-            assert!(spawn.prompt.contains("A1 is not a required coordinator"));
-            assert!(
-                spawn
-                    .prompt
-                    .contains("recruit one peer per independent, unclaimed task by default")
-            );
+            for instruction in [
+                "shares A1's responsibility to split work and recruit peers",
+                "On each assignment, first identify independently verifiable subtasks",
+                "after every message, task change, blocker or wake",
+                "recruit one peer per task by default",
+                "contact the owner and skip duplicate recruitment",
+            ] {
+                assert!(
+                    spawn.prompt.contains(instruction),
+                    "spawn {i} missing {instruction}"
+                );
+            }
             let example = spawn
                 .prompt
                 .lines()
