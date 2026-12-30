@@ -1399,6 +1399,39 @@ async fn duplicate_subagent_id_is_rejected_without_replacing_live_child() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn gad_attempts_are_private_fresh_and_cannot_spawn_nested_tasks() {
+    let mut harness = harness_with_config(false, limited(1, LimitBehavior::Queue));
+    let mut req = request("gad-worker", false);
+    req.owner = SubagentOwner::Gad {
+        run_id: "run".into(),
+        node_id: "R".into(),
+        generation: 1,
+        role: "worker".into(),
+    };
+    let mut invalid = request("gad-resume", false);
+    invalid.owner = req.owner.clone();
+    invalid.resume_from = Some("other".into());
+    assert!(!harness.backend.spawn(invalid, None).await.unwrap().success);
+
+    let cancel = req.cancel_token.clone();
+    let backend = harness.backend.clone();
+    let child = tokio::spawn(async move { backend.spawn(req, None).await });
+    assert_eq!(harness.started.recv().await.as_deref(), Some("gad-worker"));
+    assert!(harness.backend.inspect("gad-worker").await.is_none());
+    let mut nested = request("nested", false);
+    nested.parent_session_id = "gad-worker".into();
+    assert!(!harness.backend.spawn(nested, None).await.unwrap().success);
+    cancel.cancel();
+    assert!(child.await.unwrap().unwrap().cancelled);
+
+    let mut bypass = request("resume-gad", false);
+    bypass.resume_from = Some("gad-worker".into());
+    let denied = harness.backend.spawn(bypass, None).await.unwrap();
+    assert_eq!(denied.error.as_deref(), Some("private team session"));
+    harness.actor.abort();
+}
+
+#[tokio::test(start_paused = true)]
 async fn smat_sessions_are_private_and_obey_admission_and_stop() {
     let mut harness = harness_with_config(false, limited(1, LimitBehavior::Queue));
     let start = |id: &str| {

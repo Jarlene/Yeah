@@ -1108,6 +1108,15 @@ fn subagents_config_default_enabled() {
     });
 }
 #[test]
+fn gad_config_is_opt_in_and_independent_from_smat() {
+    let defaults = SubagentsConfig::default();
+    assert!(!defaults.gad.enabled);
+    let settings: SubagentsConfig = toml::from_str("[gad]\nenabled = true\nmax_active = 2").unwrap();
+    assert!(settings.gad.enabled);
+    assert_eq!(settings.gad.limits.max_active, 2);
+    assert_eq!(settings.smat, defaults.smat);
+}
+#[test]
 fn subagents_max_depth_defaults_to_one() {
     assert_eq!(
             SubagentsConfig::resolve_max_depth(None, None, None),

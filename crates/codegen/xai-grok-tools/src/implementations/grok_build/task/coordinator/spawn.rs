@@ -19,7 +19,17 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             result_tx,
             mut registered_tx,
         } = command;
-        if request.owner.is_smat() {
+        if request.owner.is_gad()
+            && (request.resume_from.is_some() || request.fork_context || request.run_in_background)
+        {
+            let _ = result_tx.send(rejected_spawn_result(
+                &request.id,
+                "GAD attempts require a fresh foreground session",
+                false,
+            ));
+            return;
+        }
+        if request.owner.is_team() {
             if request.cancel_token.is_cancelled() {
                 let _ = result_tx.send(rejected_spawn_result(&request.id, "team stopped", true));
                 return;
@@ -28,7 +38,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             request.await_to_completion = true;
         }
         if let Some(source_id) = request.resume_from.as_deref()
-            && self.is_smat_session(source_id)
+            && self.is_team_session(source_id)
         {
             let allowed = self.completed.get(source_id).is_some_and(|source| {
                 matches!((&source.request.owner, &request.owner),
@@ -199,7 +209,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
         let Some(spawner) = self.active_child_for_session(&request.parent_session_id) else {
             return Ok(None);
         };
-        if spawner.request.owner.is_smat() || request.owner.is_smat() {
+        if spawner.request.owner.is_team() || request.owner.is_team() {
             return Err(rejected_spawn_result(
                 &request.id,
                 "team recruitment must use the root session",

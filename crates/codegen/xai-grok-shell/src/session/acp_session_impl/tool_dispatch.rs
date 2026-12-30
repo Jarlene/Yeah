@@ -376,6 +376,7 @@ pub(super) fn build_tool_parse_error_message(
     if err.kind != xai_tool_runtime::ToolErrorKind::NotFound {
         use xai_grok_tools::implementations::grok_build::smat::{TeamBoardTool, TeamMemberTool};
         match function_name {
+            "gad_control" => msg.push_str(&format!("\n{}", crate::session::gad::ARGUMENT_HINT)),
             "team_member" => msg.push_str(&format!("\n{}", TeamMemberTool::ARGUMENT_HINT)),
             "team_board" => msg.push_str(&format!("\n{}", TeamBoardTool::ARGUMENT_HINT)),
             _ => {}

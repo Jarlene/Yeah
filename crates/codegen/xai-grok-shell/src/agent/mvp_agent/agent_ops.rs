@@ -4386,6 +4386,11 @@ impl MvpAgent {
                     cfg.subagents.smat.limits,
                 )));
             }
+            if cfg.subagents_enabled && cfg.subagents.gad.enabled {
+                tool_ctx.gad = Some(Arc::new(crate::session::gad::Host::new(
+                    cfg.subagents.gad.limits,
+                )));
+            }
         }
         tool_ctx.synthetic_trace_tx = self
             .subagent_presentation

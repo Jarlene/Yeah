@@ -789,6 +789,9 @@ impl SessionActor {
         objective: &str,
         token_budget: Option<i64>,
     ) -> GoalSetupOutcome {
+        if self.gad_active() {
+            return GoalSetupOutcome::Message("Stop /gad before starting a goal.".into());
+        }
         let goal_id = uuid::Uuid::new_v4().to_string();
         let created_at = chrono::Utc::now().to_rfc3339();
         let token_baseline = self.chat_state_handle.get_total_tokens().await as i64;
@@ -867,6 +870,9 @@ impl SessionActor {
 
     pub(super) async fn resume_goal(&self) -> GoalResumeOutcome {
         use crate::session::goal_tracker::GoalStatus;
+        if self.gad_active() {
+            return GoalResumeOutcome::Message("Stop /gad before resuming a goal.".into());
+        }
         enum ResumeTransition {
             Resumed {
                 previous_status: GoalStatus,

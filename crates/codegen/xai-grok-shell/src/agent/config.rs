@@ -1630,6 +1630,7 @@ impl Config {
         self.resolve_subagent_limits(&sa, remote_settings.as_ref());
         self.subagents_enabled = sa.enabled;
         self.subagents.smat = sa.smat;
+        self.subagents.gad = sa.gad;
         self.subagent_model_overrides = sa.models;
         self.subagent_toggle = sa.toggle;
         self.subagent_roles = sa.roles;

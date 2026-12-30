@@ -1264,7 +1264,7 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
             effective_model_id,
             agent_address,
             spawner_session_id,
-            wake_eligible: !request.owner.is_smat()
+            wake_eligible: !request.owner.is_team()
                 && !explicitly_killed
                 && !was_cancelled
                 && !output.result.cancelled,
@@ -1775,25 +1775,25 @@ impl<R: ChildRunner> SubagentCoordinator<R> {
     // Ordinary query, inspect and kill_task cannot address a member by physical ID.
     fn is_reachable_from_session(&self, child_id: &str, session_id: Option<&str>) -> bool {
         session_id.is_none_or(|id| self.graph.is_reachable_from(child_id, id))
-            && !self.is_smat_session(child_id)
+            && !self.is_team_session(child_id)
     }
 
-    fn is_smat_session(&self, id: &str) -> bool {
+    fn is_team_session(&self, id: &str) -> bool {
         self.active
             .get(id)
-            .is_some_and(|c| c.request.owner.is_smat())
+            .is_some_and(|c| c.request.owner.is_team())
             || self
                 .pending
                 .get(id)
-                .is_some_and(|c| c.request.owner.is_smat())
+                .is_some_and(|c| c.request.owner.is_team())
             || self
                 .completed
                 .get(id)
-                .is_some_and(|c| c.request.owner.is_smat())
+                .is_some_and(|c| c.request.owner.is_team())
             || self
                 .queued
                 .iter()
-                .any(|c| c.request.id == id && c.request.owner.is_smat())
+                .any(|c| c.request.id == id && c.request.owner.is_team())
     }
 
     pub(super) fn active_child_for_session(

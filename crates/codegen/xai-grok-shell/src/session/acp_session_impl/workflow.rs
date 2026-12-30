@@ -43,6 +43,9 @@ impl SessionActor {
         name: &str,
         input: &str,
     ) -> String {
+        if self.gad_active() {
+            return "Stop /gad before launching a workflow.".into();
+        }
         let resolved = match registry.resolve_by_name(name) {
             Ok(r) => r,
             Err(e) => return format!("Workflow '{name}' unavailable: {e}"),
@@ -199,6 +202,9 @@ impl SessionActor {
                 }
             }
             ManageOp::Resume => {
+                if self.gad_active() {
+                    return "Stop /gad before resuming a workflow.".into();
+                }
                 if status == WorkflowRunStatus::Active {
                     return format!("Run '{name}' is already running.");
                 }

@@ -1745,6 +1745,18 @@ impl SessionActor {
             .await
         {
             Ok((response, metrics)) => Ok(SamplerTurnOutcome::Response(response, metrics)),
+            Err(info)
+                if info.kind == xai_grok_sampler::SamplingErrorKind::MaxTokensTruncation
+                    && !mid_salvage_continuation
+                    && self.tool_context.task_output_token_budget.is_none()
+                    && !self.tool_context.sampler_retry_only_before_output
+                    && self.tool_context.gad_member.as_ref().is_some_and(|member| {
+                        member.check_command().is_none() && !member.ending()
+                    }) =>
+            {
+                self.mark_turn_usage_unaccounted();
+                Ok(SamplerTurnOutcome::RegenerateShorter)
+            }
             Err(info) => {
                 self.recover_from_sampling_failure(
                     *info,

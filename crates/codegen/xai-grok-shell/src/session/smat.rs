@@ -1,6 +1,6 @@
 //! SMAT is scoped to the root session. Only the driver mutates a run.
 //! Physical children are peers, never owners of their recruits.
-mod integration;
+pub(super) mod integration;
 pub(crate) mod state;
 #[cfg(test)]
 mod tests;
@@ -48,11 +48,18 @@ pub(crate) struct Settings {
     pub(crate) limits: Limits,
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+pub(crate) async fn wake_timer(next: Option<u64>) {
+    match next {
+        Some(at) => tokio::time::sleep(Duration::from_secs(at.saturating_sub(now()))).await,
+        None => std::future::pending().await,
+    }
 }
 
 #[derive(Default)]
@@ -162,7 +169,7 @@ pub(crate) fn prepare_team_call(call: &mut crate::sampling::types::ToolCallFunct
     use serde_json::{Map, Value};
 
     let name = call.name.as_str();
-    if !matches!(name, "team_member" | "team_board") {
+    if !matches!(name, "team_member" | "team_board" | "gad_control") {
         return false;
     }
     let Ok(mut args) = serde_json::from_str::<Map<String, Value>>(&call.arguments) else {
@@ -172,7 +179,16 @@ pub(crate) fn prepare_team_call(call: &mut crate::sampling::types::ToolCallFunct
     let mut changed = false;
     if !has("op") {
         let op = match name {
-            "team_member" if has("target") && has("body") => "send",
+            "team_member" | "gad_control" if has("target") && has("body") => "send",
+            // GAD's empty calls (list/inbox) and reason-only calls
+            // (block/yield/abandon) require an explicit operation.
+            "gad_control" if has("target") && has("reason") => "wake",
+            "gad_control" if has("timeout_s") && has("seen_signal_seq") => "wait",
+            "gad_control" if has("after_id") => "inbox",
+            "gad_control" if has("query") => "search",
+            "gad_control" if has("children") => "decompose",
+            "gad_control" if has("kind") && has("description") => "publish",
+            "gad_control" if has("summary") && has("evidence_steps") => "verify",
             "team_member"
                 if has("handoff") || (has("body") && (has("claim_key") || has("context"))) =>
             {
@@ -183,6 +199,16 @@ pub(crate) fn prepare_team_call(call: &mut crate::sampling::types::ToolCallFunct
             _ => return false,
         };
         args.insert("op".into(), Value::from(op));
+        if name == "gad_control" {
+            use xai_grok_tools::implementations::grok_build::gad::GadControlInput;
+            // Only rewrite a complete, strict operation. Conflicting fields,
+            // unknown keys and malformed values must never trigger a dispatch.
+            let repaired = Value::Object(args);
+            if serde_json::from_value::<GadControlInput>(repaired.clone()).is_ok() {
+                call.arguments = repaired.to_string();
+            }
+            return false;
+        }
         changed = true;
     }
     let recruit =
@@ -210,7 +236,7 @@ pub(crate) fn prepare_team_call(call: &mut crate::sampling::types::ToolCallFunct
     inherit
 }
 
-fn contained(root: &Path, path: &Path) -> bool {
+pub(super) fn contained(root: &Path, path: &Path) -> bool {
     use std::path::Component;
     let path = path.strip_prefix(root).unwrap_or(path);
     let mut current = root.to_owned();
@@ -535,7 +561,7 @@ impl Driver {
         for member in run.members.values() {
             if let Some(active) = view.children.get(&member.session_id)
                 && let Some(previous) = view.latest.as_ref().and_then(|r| r.members.get(&member.id))
-                && member.signal_seq > previous.signal_seq
+                && member.mailbox.signal_seq > previous.mailbox.signal_seq
             {
                 active.notification.store(true, Ordering::Release);
             }
@@ -565,7 +591,7 @@ impl Driver {
             session_id: member.session_id.clone(),
             cancel: self.cancel.clone(),
             ending: Arc::default(),
-            notification: Arc::new(AtomicBool::new(member.has_unread())),
+            notification: Arc::new(AtomicBool::new(member.mailbox.has_unread())),
             history: Arc::default(),
         };
         let prompt = format!(
@@ -609,8 +635,8 @@ impl Driver {
             } else {
                 "Shared workspace. Use available file and terminal tools directly. Coordinate file ownership before editing and preserve other changes."
             },
-            member.signal_seq,
-            member.signals,
+            member.mailbox.signal_seq,
+            member.mailbox.signals,
             self.data
                 .inherited
                 .get(&member.id)
@@ -719,7 +745,7 @@ impl Driver {
         };
         if ok
             && m.state != MemberState::Parking
-            && !m.has_unread()
+            && !m.mailbox.has_unread()
             && !matches!(m.outcome.as_str(), "failed" | "partial")
             && let Some(integration) = &self.integration
         {
@@ -765,20 +791,16 @@ impl Driver {
                 .run
                 .members
                 .values()
-                .filter_map(|m| m.wake_at.filter(|_| m.state == MemberState::Waiting))
+                .filter_map(|m| {
+                    m.mailbox
+                        .wake_at
+                        .filter(|_| m.state == MemberState::Waiting)
+                })
                 .min();
-            let wake_timer = async {
-                match next {
-                    Some(at) => {
-                        tokio::time::sleep(Duration::from_secs(at.saturating_sub(now()))).await
-                    }
-                    None => std::future::pending().await,
-                }
-            };
             tokio::select! {
                 biased;
                 _=self.cancel.cancelled()=>{},
-                _=wake_timer=>{},
+                _=wake_timer(next)=>{},
                 Some(event)=rx.recv()=>self.event(event).await?,
                 Some((sid,result))=tasks.next()=>{
                     // A last receipt can be queued as the child publishes completion.

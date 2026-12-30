@@ -44,6 +44,7 @@ pub(crate) enum BuiltinGate {
     Goal,
     Jaz,
     Smat,
+    Gad,
     WorkflowLaunches,
     WorkflowManagement,
 }
@@ -268,6 +269,20 @@ pub(super) const BUILTIN_COMMANDS: &[BuiltinCommand] = &[
         },
     },
     BuiltinCommand {
+        name: "gad",
+        description: "Run a verified graph of tasks, optionally generating an isolated patch",
+        argument_hint: Some(
+            "start [--read-only | --isolated] <goal> | status | graph | stop | resume <id>",
+        ),
+        aliases: &[],
+        model_authored_eligibility: ModelAuthoredEligibility::Denied,
+        gate: BuiltinGate::Gad,
+        workflow_projection: WorkflowProjection::None,
+        resolve: |args| BuiltinAction::Gad {
+            input: args.trim().to_owned(),
+        },
+    },
+    BuiltinCommand {
         name: "jaz",
         description: "Open the Jaz coding console or run a Jaz task",
         argument_hint: Some("[task | js | code <JavaScript> | vars | clear | exit]"),
@@ -417,6 +432,7 @@ pub(crate) struct CommandAvailability {
     pub goal: bool,
     pub jaz: bool,
     pub smat: bool,
+    pub gad: bool,
     pub workflows: bool,
     pub workflow_management: bool,
 }
@@ -434,6 +450,7 @@ impl CommandAvailability {
             BuiltinGate::Goal => self.goal,
             BuiltinGate::Jaz => self.jaz,
             BuiltinGate::Smat => self.smat,
+            BuiltinGate::Gad => self.gad,
             BuiltinGate::WorkflowLaunches => self.workflows,
             BuiltinGate::WorkflowManagement => self.workflows || self.workflow_management,
         }
@@ -450,6 +467,7 @@ impl CommandAvailability {
             goal: true,
             jaz: true,
             smat: true,
+            gad: true,
             workflows: true,
             workflow_management: true,
         }
@@ -1288,6 +1306,9 @@ pub(super) enum BuiltinAction {
     Smat {
         input: String,
     },
+    Gad {
+        input: String,
+    },
     Jaz {
         input: String,
     },
@@ -1334,6 +1355,7 @@ impl BuiltinAction {
             | BuiltinAction::GoalClear => "goal",
             BuiltinAction::Jaz { .. } => "jaz",
             BuiltinAction::Smat { .. } => "smat",
+            BuiltinAction::Gad { .. } => "gad",
             BuiltinAction::DeepResearch { .. } => "deep-research",
             BuiltinAction::WorkflowManage { .. } => "workflow",
             BuiltinAction::WorkflowLaunch { .. } => "workflow",
@@ -1367,7 +1389,9 @@ impl BuiltinAction {
             | BuiltinAction::GoalPause
             | BuiltinAction::GoalResume
             | BuiltinAction::GoalClear => false,
-            BuiltinAction::Jaz { input } | BuiltinAction::Smat { input } => !input.is_empty(),
+            BuiltinAction::Jaz { input }
+            | BuiltinAction::Smat { input }
+            | BuiltinAction::Gad { input } => !input.is_empty(),
             BuiltinAction::DeepResearch { .. } => true,
             BuiltinAction::WorkflowManage { .. } => true,
             BuiltinAction::WorkflowLaunch { input, .. } => !input.is_empty(),

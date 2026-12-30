@@ -596,6 +596,7 @@ fn available_commands_orders_builtins_first() {
             "session-info",
             "feedback",
             "smat",
+            "gad",
             "jaz",
             "deep-research",
             "workflow",
@@ -612,6 +613,44 @@ fn advertised_names(availability: CommandAvailability) -> Vec<String> {
         .into_iter()
         .map(|c| c.name)
         .collect()
+}
+
+#[test]
+fn gad_is_opt_in_and_preserves_control_arguments() {
+    let on = CommandAvailability {
+        gad: true,
+        ..Default::default()
+    };
+    assert!(advertised_names(on).iter().any(|name| name == "gad"));
+    assert!(
+        !advertised_names(Default::default())
+            .iter()
+            .any(|name| name == "gad")
+    );
+    for command in [
+        "start --read-only 检查依赖",
+        "start --isolated 修改并验证",
+        "graph",
+        "status",
+        "stop",
+        "resume run-id",
+    ] {
+        let request = format!("/gad {command}");
+        assert!(matches!(
+            resolve(vec![text_block(&request)], &[], on, SkillSlashRewrite::default(), &[]),
+            Err(SlashCommandOutcome::Builtin(BuiltinAction::Gad { input })) if input == command
+        ));
+    }
+    assert!(matches!(
+        crate::session::slash_authority::resolve(
+            &[text_block("/gad start work")],
+            BUILTIN_COMMANDS
+        ),
+        crate::session::slash_authority::AuthorityResolution::ModelAuthoredSkillCandidate {
+            command_name: "gad",
+            ..
+        }
+    ));
 }
 
 #[test]

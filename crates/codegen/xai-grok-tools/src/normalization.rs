@@ -114,6 +114,7 @@ pub fn canonical_input(input: &ToolInput) -> Option<serde_json::Value> {
         | ToolInput::SendSubagentMessage(_)
         | ToolInput::TeamMember(_)
         | ToolInput::TeamBoard(_)
+        | ToolInput::GadControl(_)
         | ToolInput::SendFeedback(_)
         | ToolInput::Desktop(_)
         | ToolInput::Lsp(_)

@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "../gad_e2e.rs"]
+mod gad_e2e;
 #[path = "../smat_e2e.rs"]
 mod smat_e2e;
 

@@ -425,12 +425,12 @@ impl SessionActor {
             tracing::Span::current().record("model_id", model);
         }
         let mut final_result: Option<ToolLoop> = None;
-        if let Some(member) = &self.tool_context.team_member {
+        if self.tool_context.team_member.is_some() || self.tool_context.gad_member.is_some() {
             let mut inherit = false;
             for call in &mut tool_calls {
                 inherit |= crate::session::smat::prepare_team_call(&mut call.function);
             }
-            if inherit {
+            if inherit && let Some(member) = &self.tool_context.team_member {
                 member.snapshot(&self.chat_state_handle.get_conversation().await);
             }
         }
@@ -607,7 +607,14 @@ impl SessionActor {
                     .contains(crate::session::mcp_servers::MCP_TOOL_NAME_DELIMITER)
         });
         let mut approved: Vec<PreparedToolCall> = Vec::new();
-        let batched = tool_calls.len() > 1;
+        let batch_len = tool_calls.len();
+        let batched = batch_len > 1;
+        // Do not dispatch siblings even when the control call fails to parse.
+        let mixed_gad_batch = self.tool_context.gad_member.is_some()
+            && batched
+            && tool_calls
+                .iter()
+                .any(|call| call.function.name == "gad_control");
         let mut mcp_file_budget = mcp_file_input::McpFileBatchBudget::default();
         for call in tool_calls.into_iter() {
             if final_result.is_some() {
@@ -727,6 +734,39 @@ impl SessionActor {
                         *final_result = Some(tool_loop);
                     }
                 }
+            }
+        }
+        if let Some(member) = &self.tool_context.gad_member {
+            // Validate the entire batch before any dispatch, including hook rewrites.
+            if mixed_gad_batch
+                && (approved.len() != batch_len
+                    || !crate::session::gad::query_with_reads(approved.iter().map(|p| {
+                        (
+                            p.tool_name.as_str(),
+                            p.execution_arguments(),
+                            p.is_read_only,
+                        )
+                    })))
+            {
+                for p in approved {
+                    self.handle_tool_not_executed(
+                        &p.call_id,
+                        &p.tool_call_id,
+                        "Batch rejected. No tools ran. Retry gad_control alone. Only one list or inbox may accompany read_file, list_dir or grep.".into(),
+                    )
+                    .await?;
+                    self.events.tool_finished();
+                }
+                return Ok(());
+            }
+            for p in &approved {
+                member
+                    .reserve(
+                        &p.invocation_id,
+                        !p.is_read_only && p.tool_name != "gad_control",
+                    )
+                    .await
+                    .map_err(|e| crate::sampling::error::local_error("gad_reserve", &e))?;
             }
         }
         if approved.iter().any(|p| p.tool_name == "search_tool") {
@@ -1162,7 +1202,7 @@ impl SessionActor {
             .in_current_span(),
         );
         let _drainer_guard = crate::util::AbortOnDrop(drainer);
-        while let Some((idx, result, duration_ms, projection)) = dispatch_rx.recv().await {
+        while let Some((idx, mut result, duration_ms, projection)) = dispatch_rx.recv().await {
             let Some(prepared) = approved_slots.get_mut(idx).and_then(Option::take) else {
                 tracing::error!(
                     batch_idx = idx,
@@ -1171,6 +1211,23 @@ impl SessionActor {
                 );
                 continue;
             };
+            if let Some(member) = &self.tool_context.gad_member
+                && prepared.tool_name != "gad_control"
+            {
+                let id = member
+                    .record(
+                        &prepared.invocation_id,
+                        &prepared.tool_name,
+                        prepared.authored_arguments(),
+                        result.as_ref().ok().map(|o| &o.output),
+                    )
+                    .await
+                    .map_err(|e| crate::sampling::error::local_error("gad_evidence", &e))?;
+                if let Ok(ref mut r) = result {
+                    r.prompt_text
+                        .insert_str(0, &format!("[GAD evidence {id}]\n"));
+                }
+            }
             self.signals_handle().record_tool_call(&prepared.tool_name);
             let tool_call_id = if prepared.call_id.is_empty() {
                 tracing::warn!(
@@ -1846,6 +1903,26 @@ impl SessionActor {
                     coercion_note = None;
                 }
             }
+        }
+        if self
+            .tool_context
+            .gad_member
+            .as_ref()
+            .is_some_and(|m| !m.allows(&tool_input))
+            || (self.tool_context.gad_member.is_none()
+                && self.tool_context.gad.as_ref().is_some_and(|h| h.writable())
+                && !matches!(
+                    &tool_input,
+                    ToolInput::ReadFile(_) | ToolInput::ListDir(_) | ToolInput::Grep(_)
+                ))
+        {
+            self.handle_tool_not_executed(
+                &call.id,
+                &tool_call_id,
+                "Tool unavailable under the current GAD workspace or node permissions".into(),
+            )
+            .await?;
+            return Ok(Err(ToolLoop::Continue));
         }
         if let Some(member) = &self.tool_context.team_member
             && !member.allows(&tool_input)

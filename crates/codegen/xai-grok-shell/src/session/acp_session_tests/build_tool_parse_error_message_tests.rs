@@ -1,6 +1,19 @@
 use super::*;
 
 #[test]
+fn gad_parse_errors_show_valid_explicit_operations() {
+    use xai_grok_tools::implementations::grok_build::gad::GadControlInput;
+    let err = serde_json::from_str::<GadControlInput>("{}")
+        .unwrap_err()
+        .into();
+    let msg = build_tool_parse_error_message("gad_control", &err, "");
+    assert!(msg.contains(r#""op":"send""#));
+    for example in msg.lines().filter(|line| line.starts_with('{')) {
+        serde_json::from_str::<GadControlInput>(example).unwrap();
+    }
+}
+
+#[test]
 fn smat_parse_errors_include_valid_examples_even_for_empty_arguments() {
     use xai_grok_tools::implementations::grok_build::smat::{TeamBoardInput, TeamMemberInput};
 

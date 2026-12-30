@@ -2241,6 +2241,9 @@ pub(super) async fn run_session(
                             if let Some(host) = &session.tool_context.smat {
                                 host.stop();
                             }
+                            if let Some(host) = &session.tool_context.gad {
+                                host.stop();
+                            }
                             let end_timer = session_end::SessionEndTimer::new_shared();
                             session.persist_resume_status().await;
                             shutdown_workflows(&session, &end_timer).await;
