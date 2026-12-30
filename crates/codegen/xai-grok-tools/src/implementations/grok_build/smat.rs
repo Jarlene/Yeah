@@ -43,18 +43,22 @@ pub const MEMBER_TOOLS: &[(&str, ToolKind)] = &[
 ];
 
 pub fn install_team_tools(config: &mut ToolServerConfig, allowed: &[ToolKind]) {
+    retain_local_tools(config, allowed);
+    config.tools.push((&TeamMemberTool).into());
+    config.tools.push((&TeamBoardTool).into());
+}
+
+pub(super) fn retain_local_tools(config: &mut ToolServerConfig, allowed: &[ToolKind]) {
     config.tools.retain(|tool| {
         MEMBER_TOOLS
             .iter()
             .any(|(id, kind)| tool.id == *id && allowed.contains(kind))
     });
-    config.tools.push((&TeamMemberTool).into());
-    config.tools.push((&TeamBoardTool).into());
 }
 
 // Function calling requires an object at the top level. Keep the tagged
 // enum's field schemas and let serde enforce each operation's exact fields.
-fn tool_schema(schema: &mut schemars::Schema) {
+pub(super) fn tool_schema(schema: &mut schemars::Schema) {
     let Some(Value::Array(variants)) = schema.remove("oneOf") else {
         return;
     };

@@ -89,6 +89,7 @@ pub enum ToolInput {
     SendSubagentMessage(SendSubagentMessageInput),
     TeamMember(crate::implementations::grok_build::smat::TeamMemberInput),
     TeamBoard(crate::implementations::grok_build::smat::TeamBoardInput),
+    GadControl(crate::implementations::grok_build::gad::GadControlInput),
     SendFeedback(SendFeedbackInput),
     Desktop(crate::desktop::DesktopInput),
     Lsp(LspToolInput),

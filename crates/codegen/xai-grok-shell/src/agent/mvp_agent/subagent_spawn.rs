@@ -250,6 +250,7 @@ impl MvpAgent {
         let memory_config = self.memory_config_snapshot();
         let mut ctx = crate::agent::subagent::SubagentSpawnContext {
             smat: ps.and_then(|h| h.tool_context.smat.clone()),
+            gad: ps.and_then(|h| h.tool_context.gad.clone()),
             lsp: parent_lsp,
             process_scope: parent_process_scope,
             client_hooks: Default::default(),

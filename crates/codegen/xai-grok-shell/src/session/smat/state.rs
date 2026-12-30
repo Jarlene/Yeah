@@ -86,6 +86,80 @@ struct Message {
     body: String,
 }
 
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub(crate) struct Mailbox {
+    pub(crate) signal_seq: u64,
+    pub(crate) signals: Vec<String>,
+    #[serde(default)]
+    inbox: Vec<Message>,
+    #[serde(default)]
+    read_through: u64,
+    pub(crate) wake_at: Option<u64>,
+}
+
+impl Mailbox {
+    pub(crate) fn has_unread(&self) -> bool {
+        self.inbox.last().is_some_and(|m| m.id > self.read_through)
+    }
+
+    pub(crate) fn deliver(&mut self, from: &str, body: String, revision: u64, inbox_tool: &str) {
+        self.inbox.push(Message {
+            id: revision,
+            from: from.into(),
+            body,
+        });
+        self.signal(format!(
+            "Message #{revision} from {from}. Read {inbox_tool} inbox."
+        ));
+    }
+
+    pub(crate) fn signal(&mut self, reason: String) {
+        self.wake_at = None;
+        self.signal_seq = self.signal_seq.saturating_add(1);
+        // Retain recent reasons while keeping the sequence monotonic even if flooded.
+        if self.signals.len() >= 8 {
+            self.signals.remove(0);
+        }
+        self.signals.push(reason);
+    }
+
+    pub(crate) fn read(&mut self, after_id: Option<u64>) -> Result<Value, String> {
+        let after = after_id.unwrap_or_default();
+        if after > self.read_through {
+            return Err("after_id cannot skip unread messages".into());
+        }
+        let first = self.inbox.partition_point(|m| m.id <= after);
+        let messages = self.inbox.get(first..).unwrap_or_default();
+        if let Some(last) = messages.last() {
+            self.read_through = self.read_through.max(last.id);
+        }
+        Ok(json!({"messages":messages,"read_through":self.read_through,
+            "signal_seq":self.signal_seq,"signals":self.signals}))
+    }
+
+    // A signal racing a wait keeps the worker active, even after the inbox
+    // has been read. Only the worker's last observed sequence may park it.
+    pub(crate) fn wait(
+        &mut self,
+        timeout_s: u64,
+        seen_signal_seq: u64,
+        now: u64,
+    ) -> Result<bool, String> {
+        if self.has_unread() {
+            return Err("unread_messages: read inbox before waiting".into());
+        }
+        if !(1..=MAX_WAIT_SECONDS).contains(&timeout_s) || seen_signal_seq > self.signal_seq {
+            return Err("invalid wait timeout or signal sequence".into());
+        }
+        if seen_signal_seq < self.signal_seq {
+            return Ok(false);
+        }
+        self.signals.clear();
+        self.wake_at = Some(now.saturating_add(timeout_s));
+        Ok(true)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Member {
     pub(crate) id: String,
@@ -96,13 +170,8 @@ pub(crate) struct Member {
     pub(crate) handoff: String,
     pub(crate) inherit: bool,
     pub(crate) state: MemberState,
-    pub(crate) signal_seq: u64,
-    pub(crate) signals: Vec<String>,
-    #[serde(default)]
-    inbox: Vec<Message>,
-    #[serde(default)]
-    read_through: u64,
-    pub(crate) wake_at: Option<u64>,
+    #[serde(flatten)]
+    pub(crate) mailbox: Mailbox,
     pub(crate) summary: String,
     pub(crate) outcome: String,
     pub(crate) refs: Vec<String>,
@@ -127,11 +196,7 @@ impl Member {
             handoff,
             inherit,
             state: MemberState::Queued,
-            signal_seq: 0,
-            signals: Vec::new(),
-            inbox: Vec::new(),
-            read_through: 0,
-            wake_at: None,
+            mailbox: Mailbox::default(),
             summary: String::new(),
             outcome: String::new(),
             refs: Vec::new(),
@@ -140,20 +205,11 @@ impl Member {
         }
     }
 
-    pub(crate) fn has_unread(&self) -> bool {
-        self.inbox.last().is_some_and(|m| m.id > self.read_through)
-    }
-
     fn deliver(&mut self, from: &str, body: String, revision: u64) {
-        self.inbox.push(Message {
-            id: revision,
-            from: from.into(),
-            body,
-        });
-        self.signal(
-            format!("Message #{revision} from {from}. Read team_member inbox."),
-            revision,
-        );
+        self.mailbox.deliver(from, body, revision, "team_member");
+        if self.state == MemberState::Waiting {
+            self.requeue(revision);
+        }
     }
 
     fn requeue(&mut self, revision: u64) {
@@ -164,17 +220,12 @@ impl Member {
             Uuid::now_v7().to_string(),
         ));
         self.inherit = false;
-        self.wake_at = None;
+        self.mailbox.wake_at = None;
         self.queued_at = revision;
     }
 
     fn signal(&mut self, reason: String, revision: u64) {
-        self.signal_seq += 1;
-        // Retain recent reasons while keeping the sequence monotonic even if flooded.
-        if self.signals.len() >= 8 {
-            self.signals.remove(0);
-        }
-        self.signals.push(reason);
+        self.mailbox.signal(reason);
         if self.state == MemberState::Waiting {
             self.requeue(revision);
         }
@@ -386,12 +437,12 @@ impl Run {
             return Err("stale_generation".into());
         }
         self.revision += 1;
-        if success && member.state == MemberState::Active && member.has_unread() {
+        if success && member.state == MemberState::Active && member.mailbox.has_unread() {
             // A message arrived during the recipient's final model response.
             member.requeue(self.revision);
         } else if success && member.state == MemberState::Parking {
             member.state = MemberState::Waiting;
-            if !member.signals.is_empty() {
+            if !member.mailbox.signals.is_empty() {
                 member.requeue(self.revision);
             }
         } else {
@@ -404,7 +455,7 @@ impl Run {
             } else {
                 MemberState::Retired
             };
-            member.wake_at = None;
+            member.mailbox.wake_at = None;
             let unfinished = member.outcome != "completed"
                 || member
                     .remaining
@@ -472,7 +523,9 @@ impl Run {
         }
         let previous = self.revision;
         for member in self.members.values_mut() {
-            if member.state == MemberState::Waiting && member.wake_at.is_some_and(|t| t <= now) {
+            if member.state == MemberState::Waiting
+                && member.mailbox.wake_at.is_some_and(|t| t <= now)
+            {
                 self.revision += 1;
                 member.signal("timeout".into(), self.revision);
             }
@@ -512,7 +565,7 @@ impl Run {
         if status != RunStatus::Interrupted {
             for member in self.members.values_mut().filter(|m| !m.state.done()) {
                 member.state = MemberState::Cancelled;
-                member.wake_at = None;
+                member.mailbox.wake_at = None;
             }
             for note in &mut self.notes {
                 if !note.deleted && note.kind == "claim" && note.offer.is_none() {
@@ -546,7 +599,7 @@ impl Run {
                     || m.resume_from
                         .as_ref()
                         .is_some_and(|s| Uuid::parse_str(s).is_err())
-                    || (m.state == MemberState::Waiting && m.wake_at.is_none())
+                    || (m.state == MemberState::Waiting && m.mailbox.wake_at.is_none())
             })
         {
             return Err("invalid SMAT snapshot".into());
@@ -589,20 +642,21 @@ impl Run {
         for m in self.members.values() {
             report.push_str(&format!("\n{} {:?} {}", m.id, m.state, m.summary));
             let mut senders = BTreeMap::new();
-            for message in &m.inbox {
+            for message in &m.mailbox.inbox {
                 let (read, total) = senders.entry(&message.from).or_insert((0usize, 0usize));
                 *total += 1;
-                *read += usize::from(message.id <= m.read_through);
+                *read += usize::from(message.id <= m.mailbox.read_through);
             }
             for (from, (read, total)) in senders {
                 report.push_str(&format!("\n  {from} → {} · {read}/{total} read", m.id));
             }
-            if m.has_unread() {
+            if m.mailbox.has_unread() {
                 let unread = m
+                    .mailbox
                     .inbox
                     .iter()
                     .rev()
-                    .take_while(|msg| msg.id > m.read_through)
+                    .take_while(|msg| msg.id > m.mailbox.read_through)
                     .count();
                 report.push_str(&format!(" · {unread} unread"));
             }
@@ -741,14 +795,14 @@ enum Operation {
     },
 }
 
-fn check_text(text: &str) -> Result<(), String> {
+pub(crate) fn check_text(text: &str) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("expected non-empty text".into());
     }
     Ok(())
 }
 
-fn check_refs(refs: &[String]) -> Result<(), String> {
+pub(crate) fn check_refs(refs: &[String]) -> Result<(), String> {
     if refs.len() > 32 || refs.iter().map(String::len).sum::<usize>() > 1024 {
         return Err("references exceed 32 entries or 1024 bytes".into());
     }
@@ -803,7 +857,7 @@ impl Run {
             return Err("stale_generation".into());
         }
         let action: Operation = serde_json::from_value(args).map_err(|e| e.to_string())?;
-        if member.has_unread()
+        if member.mailbox.has_unread()
             && matches!(action, Operation::Wait { .. } | Operation::Retire { .. })
         {
             return Err(
@@ -865,7 +919,7 @@ impl Run {
                     .collect();
                 return Ok(
                     json!({"member_id":member_id,"members":members,"offers":offers,"capacity":self.capacity(),
-                        "signal_seq":member.signal_seq,"unread":member.has_unread()}),
+                        "signal_seq":member.mailbox.signal_seq,"unread":member.mailbox.has_unread()}),
                 );
             }
             Operation::Send { target, body } => {
@@ -878,25 +932,17 @@ impl Run {
                     return Err("member_unavailable".into());
                 }
                 peer.deliver(member_id, body, revision);
-                json!({"message_id":revision,"from":member_id,"target":target,"state":peer.state,"signal_seq":peer.signal_seq})
+                json!({"message_id":revision,"from":member_id,"target":target,"state":peer.state,"signal_seq":peer.mailbox.signal_seq})
             }
             Operation::Inbox { after_id } => {
-                let after = after_id.unwrap_or_default();
-                if after > member.read_through {
-                    return Err("after_id cannot skip unread messages".into());
-                }
+                let unread = member.mailbox.has_unread();
                 let own = self.members.get_mut(member_id).ok_or("forbidden")?;
-                let first = own.inbox.partition_point(|m| m.id <= after);
-                let messages = own.inbox.get(first..).unwrap_or_default();
-                if let Some(last) = messages.last()
-                    && last.id > own.read_through
-                {
-                    own.read_through = last.id;
+                let inbox = own.mailbox.read(after_id)?;
+                if unread {
                     self.revision = revision;
                 }
                 // Reads are replayable. Do not duplicate message bodies in receipts.
-                return Ok(json!({"messages":messages,"read_through":own.read_through,
-                    "signal_seq":own.signal_seq,"signals":own.signals}));
+                return Ok(inbox);
             }
             Operation::Recruit {
                 handoff,
@@ -934,22 +980,15 @@ impl Run {
                 seen_signal_seq,
             } => {
                 check_text(&reason)?;
-                if !(1..=MAX_WAIT_SECONDS).contains(&timeout_s)
-                    || seen_signal_seq > member.signal_seq
-                {
-                    return Err("invalid wait timeout or signal sequence".into());
-                }
-                if seen_signal_seq < member.signal_seq {
+                let own = self.members.get_mut(member_id).ok_or("forbidden")?;
+                if !own.mailbox.wait(timeout_s, seen_signal_seq, now)? {
                     return Ok(
-                        json!({"state":"active", "signal_seq":member.signal_seq,"signals":member.signals}),
+                        json!({"state":"active", "signal_seq":own.mailbox.signal_seq,"signals":own.mailbox.signals}),
                     );
                 }
-                let own = self.members.get_mut(member_id).ok_or("forbidden")?;
                 own.state = MemberState::Parking;
-                own.signals.clear();
-                own.wake_at = Some(now.saturating_add(timeout_s));
                 own.summary = reason;
-                json!({"state":"parking", "wake_at":own.wake_at, "revision":revision})
+                json!({"state":"parking", "wake_at":own.mailbox.wake_at, "revision":revision})
             }
             Operation::Wake {
                 target,
@@ -969,7 +1008,7 @@ impl Run {
                     reason.push_str(&format!(" [{}]", refs.join(", ")));
                 }
                 peer.signal(format!("{member_id}: {reason}"), revision);
-                json!({"target":target, "state":peer.state, "signal_seq":peer.signal_seq, "revision":revision})
+                json!({"target":target, "state":peer.state, "signal_seq":peer.mailbox.signal_seq, "revision":revision})
             }
             Operation::Retire {
                 summary,
@@ -1269,7 +1308,7 @@ impl Run {
         }
         Ok(json!({
             "revision":self.revision, "notes":notes, "next_cursor":next_cursor,
-            "member_id":member.id,"state":member.state, "signal_seq":member.signal_seq,
+            "member_id":member.id,"state":member.state, "signal_seq":member.mailbox.signal_seq,
             "members":self.members.len(), "attempts":self.attempts, "used":self.used,
         }))
     }
@@ -1572,6 +1611,19 @@ mod tests {
     }
 
     #[test]
+    fn mailbox_fields_stay_flat_in_member_checkpoints() {
+        let mut run = team();
+        let member = run.dispatch(1).unwrap();
+        let saved = serde_json::to_value(&member).unwrap();
+        assert!(saved.get("mailbox").is_none());
+        for key in ["signals", "signal_seq", "inbox", "read_through", "wake_at"] {
+            assert!(saved.get(key).is_some(), "{key}");
+        }
+        let restored: Member = serde_json::from_value(saved.clone()).unwrap();
+        assert_eq!(serde_json::to_value(restored).unwrap(), saved);
+    }
+
+    #[test]
     fn peers_exchange_durable_mail_without_an_organizer() {
         let mut run = team();
         let a = run.dispatch(1).unwrap();
@@ -1830,7 +1882,7 @@ mod tests {
         assert!(run.dispatch(1).is_none());
         run.complete("A1", 1, true, String::new(), 1).unwrap();
         let resumed = run.dispatch(1).unwrap();
-        assert_eq!(resumed.signal_seq, 2);
+        assert_eq!(resumed.mailbox.signal_seq, 2);
         assert!(!run.tick(6));
         assert!(run.dispatch(6).is_none());
         run.stop(RunStatus::Cancelled, "user stop".into());
@@ -2034,7 +2086,7 @@ mod tests {
             json!({"target":"A1","reason":text}),
         );
         let resumed = run.dispatch(2).unwrap();
-        assert_eq!(resumed.signals, [format!("A2: {text}")]);
+        assert_eq!(resumed.mailbox.signals, [format!("A2: {text}")]);
         call(
             &mut run,
             &b,

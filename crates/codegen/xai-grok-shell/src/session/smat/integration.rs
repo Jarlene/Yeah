@@ -16,6 +16,7 @@ use crate::session::workflow::store::read_bounded_nofollow;
 pub(crate) struct Integration {
     root: PathBuf,
     repo: PathBuf,
+    inputs: Vec<PathBuf>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -24,6 +25,8 @@ struct Manifest {
     head: Option<String>,
     baseline: String,
     current: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    untracked_inputs: Vec<PathBuf>,
     // The exact tree this member last received or published. Publishing again
     // must not undo edits from peers which it has not seen.
     members: BTreeMap<String, String>,
@@ -40,12 +43,22 @@ async fn blocking<T: Send + 'static>(
 
 impl Integration {
     pub(crate) async fn open(root: &Path, repo: &Path, resume: bool) -> Result<Self, String> {
+        Self::open_with_inputs(root, repo, resume, Vec::new()).await
+    }
+
+    pub(crate) async fn open_with_inputs(
+        root: &Path,
+        repo: &Path,
+        resume: bool,
+        inputs: Vec<PathBuf>,
+    ) -> Result<Self, String> {
         let root = root.to_owned();
         let repo = repo.to_owned();
         blocking(move || {
             let this = Self {
                 root: dunce::canonicalize(root)?.join("integration"),
                 repo: dunce::canonicalize(repo)?,
+                inputs,
             };
             ensure!(
                 !this.root.starts_with(&this.repo) && !this.repo.starts_with(&this.root),
@@ -65,12 +78,14 @@ impl Integration {
                 let mut opts = git2::RepositoryInitOptions::new();
                 opts.bare(true).no_reinit(true).external_template(false);
                 let store = Repository::init_opts(this.root.join("objects.git"), &opts)?;
-                let (head, baseline) = snapshot_repo(&store, &this.repo)?;
+                let (head, baseline, untracked_inputs) =
+                    snapshot_repo(&store, &this.repo, &this.inputs)?;
                 this.save(&Manifest {
                     repo: this.repo.clone(),
                     head,
                     current: baseline.clone(),
                     baseline,
+                    untracked_inputs,
                     members: BTreeMap::new(),
                 })?;
             }
@@ -104,15 +119,17 @@ impl Integration {
     }
 
     fn check_baseline(&self, store: &Repository, manifest: &Manifest) -> Result<()> {
-        let (head, baseline) = snapshot_repo(store, &self.repo)?;
+        let (head, baseline, untracked_inputs) = snapshot_repo(store, &self.repo, &self.inputs)?;
         ensure!(
-            head == manifest.head && baseline == manifest.baseline,
+            head == manifest.head
+                && baseline == manifest.baseline
+                && untracked_inputs == manifest.untracked_inputs,
             "repository changed since SMAT started; candidate retained for manual integration"
         );
         Ok(())
     }
 
-    fn member_dir(&self, id: &str) -> Result<PathBuf> {
+    fn validate_key(id: &str) -> Result<()> {
         ensure!(
             !id.is_empty()
                 && id.len() <= 128
@@ -121,7 +138,111 @@ impl Integration {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
             "invalid SMAT member ID"
         );
+        Ok(())
+    }
+
+    fn member_dir(&self, id: &str) -> Result<PathBuf> {
+        Self::validate_key(id)?;
         Ok(self.root.join(format!("member-{id}")))
+    }
+
+    // GAD persists immutable tree IDs in its graph. These operations never
+    // advance the SMAT cursor or record disposable attempts as team members.
+    pub(crate) async fn baseline(&self) -> Result<String, String> {
+        let this = self.clone();
+        blocking(move || Ok(this.load()?.1.baseline)).await
+    }
+
+    pub(crate) async fn checkout(
+        &self,
+        key: &str,
+        tree: &str,
+    ) -> Result<tempfile::TempDir, String> {
+        let this = self.clone();
+        let key = key.to_owned();
+        let tree = tree.to_owned();
+        blocking(move || {
+            Self::validate_key(&key)?;
+            let (store, _) = this.load()?;
+            let dir = tempfile::Builder::new()
+                .prefix(&format!("gad-{key}-"))
+                .tempdir_in(&this.root)?;
+            materialize(&store, &tree, dir.path())?;
+            Ok(dir)
+        })
+        .await
+    }
+
+    pub(crate) async fn capture(&self, dir: &Path) -> Result<String, String> {
+        let this = self.clone();
+        let dir = dir.to_owned();
+        blocking(move || {
+            ensure!(
+                dir.parent() == Some(this.root.as_path())
+                    && dir
+                        .file_name()
+                        .is_some_and(|name| name.as_encoded_bytes().starts_with(b"gad-")),
+                "invalid GAD workspace"
+            );
+            let (store, _) = this.load()?;
+            Ok(capture_tree(&store, &dir, "GAD")?.to_string())
+        })
+        .await
+    }
+
+    pub(crate) async fn merge(
+        &self,
+        key: &str,
+        base: &str,
+        current: &str,
+        proposed: &str,
+    ) -> Result<String, String> {
+        let this = self.clone();
+        let key = key.to_owned();
+        let (base, current, proposed) = (base.to_owned(), current.to_owned(), proposed.to_owned());
+        blocking(move || {
+            Self::validate_key(&key)?;
+            let (store, manifest) = this.load()?;
+            let base = store.find_tree(Oid::from_str(&base)?)?;
+            let current = store.find_tree(Oid::from_str(&current)?)?;
+            let proposed = store.find_tree(Oid::from_str(&proposed)?)?;
+            if proposed.id() == base.id() {
+                return Ok(current.id().to_string());
+            }
+            let patch = this.root.join(format!("node-{key}.patch"));
+            write_bytes_atomic(
+                &patch,
+                &checked_patch(&store, &base, &proposed, None, &manifest.untracked_inputs)?,
+            )?;
+            let merged = merge_trees(&store, &base, &current, &proposed, |paths| {
+                Ok(format!(
+                    "GAD merge conflict in {paths}; patch retained at {}",
+                    patch.display()
+                ))
+            })?;
+            let baseline = store.find_tree(Oid::from_str(&manifest.baseline)?)?;
+            checked_patch(
+                &store,
+                &baseline,
+                &store.find_tree(merged)?,
+                Some(&this.repo),
+                &manifest.untracked_inputs,
+            )
+            .with_context(|| format!("GAD patch retained at {}", patch.display()))?;
+            Ok(merged.to_string())
+        })
+        .await
+    }
+
+    pub(crate) async fn finish_tree(&self, tree: &str) -> Result<PathBuf, String> {
+        let this = self.clone();
+        let tree = tree.to_owned();
+        blocking(move || {
+            let (store, manifest) = this.load()?;
+            this.check_baseline(&store, &manifest)?;
+            this.export(&store, &manifest, &tree)
+        })
+        .await
     }
 
     /// Called serially by the run owner, like integrate and finish.
@@ -141,24 +262,7 @@ impl Integration {
             // A crash while populating the member must never leave a partial
             // tree that looks like the member deleted the missing files.
             let staging = tempfile::tempdir_in(&this.root)?;
-            let mut index = Index::new()?;
-            index.read_tree(&store.find_tree(Oid::from_str(&manifest.current)?)?)?;
-            for entry in index.iter() {
-                let relative = Path::new(std::str::from_utf8(&entry.path)?);
-                ensure!(
-                    allowed(relative) && matches!(entry.mode, 0o100644 | 0o100755),
-                    "unsafe SMAT tree entry"
-                );
-                let file = staging.path().join(relative);
-                fs::create_dir_all(file.parent().context("missing member directory")?)?;
-                let mut output = fs::File::create_new(&file)?;
-                output.write_all(store.find_blob(entry.id)?.content())?;
-                #[cfg(unix)]
-                if entry.mode == 0o100755 {
-                    use std::os::unix::fs::PermissionsExt;
-                    output.set_permissions(fs::Permissions::from_mode(0o700))?;
-                }
-            }
+            materialize(&store, &manifest.current, staging.path())?;
             ensure!(!dir.try_exists()?, "unresolved SMAT workspace for {id}");
             fs::rename(staging.path(), &dir)?;
             manifest.members.insert(id, manifest.current.clone());
@@ -173,52 +277,35 @@ impl Integration {
         let id = member_id.to_owned();
         blocking(move || {
             let dir = this.member_dir(&id)?;
-            ensure!(
-                dunce::canonicalize(&dir)? == dir && dir.is_dir(),
-                "lost SMAT workspace"
-            );
             let (store, mut manifest) = this.load()?;
             let parent = manifest.members.get(&id).context("unknown SMAT member")?;
             let base = store.find_tree(Oid::from_str(parent)?)?;
             let current = store.find_tree(Oid::from_str(&manifest.current)?)?;
-            let mut index = Index::new()?;
-            for entry in walkdir::WalkDir::new(&dir).min_depth(1) {
-                let entry = entry?;
-                let relative = entry.path().strip_prefix(&dir)?;
-                ensure!(
-                    allowed(relative),
-                    "protected path in candidate: {}",
-                    relative.display()
-                );
-                if !entry.file_type().is_dir() {
-                    add_file(&store, &mut index, &dir, relative)?;
-                }
-            }
-            let proposed = store.find_tree(index.write_tree_to(&store)?)?;
+            let proposed = store.find_tree(capture_tree(&store, &dir, "SMAT")?)?;
             if proposed.id() == base.id() {
                 return Ok(format!("No new changes from {id}"));
             }
-            let mut merged = store.merge_trees(&base, &current, &proposed, None)?;
-            if merged.has_conflicts() {
-                let mut paths = Vec::new();
-                for conflict in merged.conflicts()?.take(10) {
-                    let conflict = conflict?;
-                    if let Some(file) = conflict.their.or(conflict.our).or(conflict.ancestor) {
-                        paths.push(String::from_utf8_lossy(&file.path).into_owned());
-                    }
-                }
+            let merged = merge_trees(&store, &base, &current, &proposed, |paths| {
                 let patch = this.root.join(format!("conflict-{id}.patch"));
-                write_bytes_atomic(&patch, &checked_patch(&store, &base, &proposed, None)?)?;
-                anyhow::bail!(
-                    "SMAT merge conflict in {}; preserved {} and {}",
-                    paths.join(", "),
+                write_bytes_atomic(
+                    &patch,
+                    &checked_patch(&store, &base, &proposed, None, &manifest.untracked_inputs)?,
+                )?;
+                Ok(format!(
+                    "SMAT merge conflict in {paths}; preserved {} and {}",
                     dir.display(),
                     patch.display()
-                );
-            }
-            let tree = store.find_tree(merged.write_tree_to(&store)?)?;
+                ))
+            })?;
+            let tree = store.find_tree(merged)?;
             let baseline = store.find_tree(Oid::from_str(&manifest.baseline)?)?;
-            checked_patch(&store, &baseline, &tree, Some(&this.repo))?;
+            checked_patch(
+                &store,
+                &baseline,
+                &tree,
+                Some(&this.repo),
+                &manifest.untracked_inputs,
+            )?;
             manifest.current = tree.id().to_string();
             manifest
                 .members
@@ -233,18 +320,92 @@ impl Integration {
         let this = self.clone();
         blocking(move || {
             let (store, manifest) = this.load()?;
-            let base = store.find_tree(Oid::from_str(&manifest.baseline)?)?;
-            let current = store.find_tree(Oid::from_str(&manifest.current)?)?;
-            let patch = checked_patch(&store, &base, &current, Some(&this.repo))?;
-            ensure!(!patch.is_empty(), "No candidate changes to deliver");
-            let path = this.root.join("candidate.patch");
-            write_bytes_atomic(&path, &patch)?;
-            this.check_baseline(&store, &manifest)
-                .with_context(|| format!("check baseline before using {}", path.display()))?;
-            Ok(path)
+            this.export(&store, &manifest, &manifest.current)
         })
         .await
     }
+
+    fn export(&self, store: &Repository, manifest: &Manifest, tree: &str) -> Result<PathBuf> {
+        let base = store.find_tree(Oid::from_str(&manifest.baseline)?)?;
+        let current = store.find_tree(Oid::from_str(tree)?)?;
+        let patch = checked_patch(
+            store,
+            &base,
+            &current,
+            Some(&self.repo),
+            &manifest.untracked_inputs,
+        )?;
+        ensure!(!patch.is_empty(), "No candidate changes to deliver");
+        let path = self.root.join("candidate.patch");
+        write_bytes_atomic(&path, &patch)?;
+        self.check_baseline(store, manifest)
+            .with_context(|| format!("check baseline before using {}", path.display()))?;
+        Ok(path)
+    }
+}
+
+fn materialize(store: &Repository, tree: &str, dir: &Path) -> Result<()> {
+    let mut index = Index::new()?;
+    index.read_tree(&store.find_tree(Oid::from_str(tree)?)?)?;
+    for entry in index.iter() {
+        let relative = Path::new(std::str::from_utf8(&entry.path)?);
+        ensure!(
+            allowed(relative) && matches!(entry.mode, 0o100644 | 0o100755),
+            "unsafe tree entry"
+        );
+        let file = dir.join(relative);
+        fs::create_dir_all(file.parent().context("missing member directory")?)?;
+        let mut output = fs::File::create_new(&file)?;
+        output.write_all(store.find_blob(entry.id)?.content())?;
+        #[cfg(unix)]
+        if entry.mode == 0o100755 {
+            use std::os::unix::fs::PermissionsExt;
+            output.set_permissions(fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    Ok(())
+}
+
+fn capture_tree(store: &Repository, dir: &Path, kind: &str) -> Result<Oid> {
+    ensure!(
+        dunce::canonicalize(dir)? == dir && dir.is_dir(),
+        "lost {kind} workspace"
+    );
+    let mut index = Index::new()?;
+    for entry in walkdir::WalkDir::new(dir).min_depth(1) {
+        let entry = entry?;
+        let relative = entry.path().strip_prefix(dir)?;
+        ensure!(
+            allowed(relative),
+            "protected path in candidate: {}",
+            relative.display()
+        );
+        if !entry.file_type().is_dir() {
+            add_file(store, &mut index, dir, relative)?;
+        }
+    }
+    Ok(index.write_tree_to(store)?)
+}
+
+fn merge_trees(
+    store: &Repository,
+    base: &git2::Tree<'_>,
+    current: &git2::Tree<'_>,
+    proposed: &git2::Tree<'_>,
+    conflict_message: impl FnOnce(&str) -> Result<String>,
+) -> Result<Oid> {
+    let mut merged = store.merge_trees(base, current, proposed, None)?;
+    if merged.has_conflicts() {
+        let mut paths = Vec::new();
+        for conflict in merged.conflicts()?.take(10) {
+            let conflict = conflict?;
+            if let Some(file) = conflict.their.or(conflict.our).or(conflict.ancestor) {
+                paths.push(String::from_utf8_lossy(&file.path).into_owned());
+            }
+        }
+        anyhow::bail!("{}", conflict_message(&paths.join(", "))?);
+    }
+    Ok(merged.write_tree_to(store)?)
 }
 
 fn allowed(path: &Path) -> bool {
@@ -272,7 +433,11 @@ fn allowed(path: &Path) -> bool {
     })
 }
 
-fn snapshot_repo(store: &Repository, path: &Path) -> Result<(Option<String>, String)> {
+fn snapshot_repo(
+    store: &Repository,
+    path: &Path,
+    inputs: &[PathBuf],
+) -> Result<(Option<String>, String, Vec<PathBuf>)> {
     let source = Repository::open(path).context("SMAT requires a Git working tree")?;
     ensure!(
         dunce::canonicalize(source.workdir().context("bare repository")?)? == path,
@@ -298,7 +463,31 @@ fn snapshot_repo(store: &Repository, path: &Path) -> Result<(Option<String>, Str
             add_file(store, &mut index, path, relative)?;
         }
     }
-    Ok((head, index.write_tree_to(store)?.to_string()))
+    // Only explicitly named regular files may supplement the tracked tree.
+    // Recompute their tracking status on resume and before export.
+    let mut untracked = Vec::new();
+    for input in inputs {
+        let relative = input.strip_prefix(".").unwrap_or(input);
+        ensure!(
+            allowed(relative)
+                && !relative.as_os_str().is_empty()
+                && !relative.as_os_str().as_encoded_bytes().contains(&0),
+            "protected GAD input: {}",
+            input.display()
+        );
+        if index.get_path(relative, 0).is_some() {
+            continue;
+        }
+        ensure!(
+            tracked.get_path(relative, 0).is_none(),
+            "unsupported GAD input: {}",
+            input.display()
+        );
+        add_file(store, &mut index, path, relative)?;
+        untracked.push(relative.to_owned());
+    }
+    untracked.sort();
+    Ok((head, index.write_tree_to(store)?.to_string(), untracked))
 }
 
 fn add_file(store: &Repository, index: &mut Index, root: &Path, relative: &Path) -> Result<()> {
@@ -345,6 +534,7 @@ fn checked_patch(
     base: &git2::Tree<'_>,
     tip: &git2::Tree<'_>,
     source: Option<&Path>,
+    untracked_inputs: &[PathBuf],
 ) -> Result<Vec<u8>> {
     if base.id() == tip.id() {
         return Ok(Vec::new());
@@ -352,11 +542,19 @@ fn checked_patch(
     let mut opts = DiffOptions::new();
     opts.show_binary(true);
     let diff = store.diff_tree_to_tree(Some(base), Some(tip), Some(&mut opts))?;
-    for delta in diff
-        .deltas()
-        .filter(|delta| delta.status() == git2::Delta::Added)
-    {
-        let Some(source) = source else { break };
+    for delta in diff.deltas() {
+        // No rename detection: removal, replacement and mode changes all
+        // name the original input on the old side of the diff.
+        if let Some(path) = delta.old_file().path() {
+            ensure!(
+                !untracked_inputs.iter().any(|p| p == path),
+                "untracked GAD input is read-only: {}",
+                path.display()
+            );
+        }
+        let Some(source) = source.filter(|_| delta.status() == git2::Delta::Added) else {
+            continue;
+        };
         let relative = delta.new_file().path().context("missing candidate path")?;
         let target = source.join(relative);
         for parent in target.ancestors().skip(1).take_while(|p| *p != source) {
@@ -409,6 +607,163 @@ mod tests {
         fs::write(repo.path().join("code"), "user edit\n").unwrap();
         fs::write(repo.path().join("private"), "untracked\n").unwrap();
         repo
+    }
+
+    #[tokio::test]
+    async fn gad_named_untracked_inputs_are_visible_but_never_patch_targets() {
+        let repo = working_repo();
+        let run = tempfile::tempdir().unwrap();
+        let spec = repo.path().join("req.md");
+        fs::write(&spec, "requirements\n").unwrap();
+        let open = |resume| {
+            Integration::open_with_inputs(
+                run.path(),
+                repo.path(),
+                resume,
+                vec!["./req.md".into(), "code".into()],
+            )
+        };
+        let git = open(false).await.unwrap();
+        let base = git.baseline().await.unwrap();
+        let dir = git.checkout("R", &base).await.unwrap();
+        let input = dir.path().join("req.md");
+        assert_eq!(fs::read_to_string(&input).unwrap(), "requirements\n");
+        assert!(!dir.path().join("private").exists());
+        fs::write(dir.path().join("code"), "change\n").unwrap();
+        let candidate = git.capture(dir.path()).await.unwrap();
+        let resumed = open(true).await.unwrap();
+        let patch = fs::read_to_string(resumed.finish_tree(&candidate).await.unwrap()).unwrap();
+        assert!(patch.contains("+change") && !patch.contains("req.md"));
+        fs::write(&input, "rewrite\n").unwrap();
+        let bad = git.capture(dir.path()).await.unwrap();
+        assert!(
+            git.merge("N1", &base, &base, &bad)
+                .await
+                .unwrap_err()
+                .contains("read-only")
+        );
+        assert!(
+            git.finish_tree(&bad)
+                .await
+                .unwrap_err()
+                .contains("read-only")
+        );
+        fs::remove_file(&input).unwrap();
+        let deleted = git.capture(dir.path()).await.unwrap();
+        assert!(
+            git.finish_tree(&deleted)
+                .await
+                .unwrap_err()
+                .contains("read-only")
+        );
+        assert_eq!(fs::read_to_string(&spec).unwrap(), "requirements\n");
+        fs::write(&spec, "new input\n").unwrap();
+        assert!(open(true).await.is_err());
+        assert!(git.finish_tree(&candidate).await.is_err());
+        for invalid in ["../escape", ".env"] {
+            let private = tempfile::tempdir().unwrap();
+            assert!(
+                Integration::open_with_inputs(
+                    private.path(),
+                    repo.path(),
+                    false,
+                    vec![invalid.into()]
+                )
+                .await
+                .is_err()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn gad_immutable_trees_merge_without_publishing_to_smat_or_user() {
+        let repo = working_repo();
+        let run = tempfile::tempdir().unwrap();
+        let git = Integration::open(run.path(), repo.path(), false)
+            .await
+            .unwrap();
+        let base = git.baseline().await.unwrap();
+        let (a, b) = tokio::join!(git.checkout("A", &base), git.checkout("B", &base));
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert!(!a.path().join(".env").exists());
+        assert!(!a.path().join("private").exists());
+        fs::write(a.path().join("code"), "first\n").unwrap();
+        fs::write(b.path().join("test"), "second\n").unwrap();
+        let first = git.capture(a.path()).await.unwrap();
+        let second = git.capture(b.path()).await.unwrap();
+        let merged = git.merge("B", &base, &first, &second).await.unwrap();
+        assert!(git.root.join("node-B.patch").is_file());
+        let checkout = git.checkout("B", &merged).await.unwrap();
+        assert_ne!(checkout.path(), b.path());
+        assert_eq!(
+            fs::read_to_string(checkout.path().join("code")).unwrap(),
+            "first\n"
+        );
+        assert_eq!(
+            fs::read_to_string(checkout.path().join("test")).unwrap(),
+            "second\n"
+        );
+        assert_eq!(git.capture(checkout.path()).await.unwrap(), merged);
+        assert!(git.finish().await.is_err());
+        let patch = fs::read_to_string(git.finish_tree(&merged).await.unwrap()).unwrap();
+        assert!(
+            patch.contains("-user edit") && patch.contains("+first") && patch.contains("+second")
+        );
+        assert!(!repo.path().join("test").exists());
+        assert_eq!(
+            fs::read_to_string(repo.path().join("code")).unwrap(),
+            "user edit\n"
+        );
+        fs::write(b.path().join("code"), "conflicting\n").unwrap();
+        let conflict = git.capture(b.path()).await.unwrap();
+        let error = git.merge("C", &base, &merged, &conflict).await.unwrap_err();
+        assert!(
+            error.contains("merge conflict") && error.contains("node-C.patch"),
+            "{error}"
+        );
+        assert!(git.root.join("node-C.patch").is_file());
+        fs::write(repo.path().join("code"), "another edit\n").unwrap();
+        assert!(
+            git.finish_tree(&merged)
+                .await
+                .unwrap_err()
+                .contains("changed")
+        );
+    }
+
+    #[tokio::test]
+    async fn gad_private_trees_reject_unsafe_paths_and_untracked_collisions() {
+        let repo = working_repo();
+        let run = tempfile::tempdir().unwrap();
+        let git = Integration::open(run.path(), repo.path(), false)
+            .await
+            .unwrap();
+        let base = git.baseline().await.unwrap();
+        assert!(git.checkout("../escape", &base).await.is_err());
+        assert!(git.capture(repo.path()).await.is_err());
+        let dir = git.checkout("A", &base).await.unwrap();
+        fs::write(dir.path().join("private"), "candidate\n").unwrap();
+        let tip = git.capture(dir.path()).await.unwrap();
+        assert!(git.merge("../escape", &base, &base, &tip).await.is_err());
+        assert!(
+            git.merge("A", &base, &base, &tip)
+                .await
+                .unwrap_err()
+                .contains("collides")
+        );
+        assert!(git.root.join("node-A.patch").is_file());
+        assert!(
+            git.finish_tree(&tip)
+                .await
+                .unwrap_err()
+                .contains("collides")
+        );
+        fs::write(dir.path().join(".env"), "forbidden").unwrap();
+        assert!(git.capture(dir.path()).await.is_err());
+        assert_eq!(
+            fs::read_to_string(repo.path().join("private")).unwrap(),
+            "untracked\n"
+        );
     }
 
     #[tokio::test]

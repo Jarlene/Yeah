@@ -231,6 +231,9 @@ impl SessionActor {
                 return false;
             };
             owned_completion = true;
+            if let Some(member) = &self.tool_context.gad_member {
+                member.record_turn_outcome(&result);
+            }
             let _ = input.respond_to.send(result.clone()).ok();
             // The completed prompt left the queue, so re-broadcast the authoritative queue
             // That happens below, after `running_task` clears, so the wire's `running_prompt_id` does not advertise the finished turn

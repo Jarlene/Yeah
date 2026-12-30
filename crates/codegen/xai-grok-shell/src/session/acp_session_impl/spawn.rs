@@ -1245,6 +1245,10 @@ pub(crate) async fn spawn_session_actor(
             .team_member
             .as_ref()
             .map(|member| member.client.clone()),
+        gad_client: tool_context
+            .gad_member
+            .as_ref()
+            .map(|member| member.client.clone()),
         subagent_coordinator_sender: tool_context.subagent_coordinator_sender.clone(),
         monitor_event_buffer: tool_context.monitor_event_buffer.clone(),
         user_question_tx: user_question_tx.clone(),

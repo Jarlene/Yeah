@@ -249,7 +249,7 @@ Below are some potentially helpful/relevant pieces of information for figuring o
     }
     (context, query)
 }
-fn collect_file_references(message: &str) -> Vec<String> {
+pub(super) fn collect_file_references(message: &str) -> Vec<String> {
     let mut paths = Vec::new();
     let mut i = 0;
     while i < message.len() {

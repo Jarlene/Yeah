@@ -409,7 +409,9 @@ pub(crate) async fn run_shell_child(
     let spawn_prepare_span = phase_region(SubagentSpawnPhase::SpawnPrepare);
     crate::waterfall::mark(&request.id, crate::waterfall::stage::CHILD_ENTER);
     let attempt_id = Some(attempt_identity.to_string());
-    if (request.owner.is_workflow() || request.owner.is_smat()) && cancel_token.is_cancelled() {
+    if (request.owner.is_workflow() || request.owner.is_smat() || request.owner.is_gad())
+        && cancel_token.is_cancelled()
+    {
         return child_run_output(
             cancelled_result(&request, "Subagent was cancelled"),
             completion_data,
@@ -436,6 +438,55 @@ pub(crate) async fn run_shell_child(
         id: acp::SessionId::new(ctx.parent_session_id.clone()),
         cwd: ctx.parent_cwd.to_string_lossy().to_string(),
     });
+    // GAD always rebuilds context from the graph. A private transcript must
+    // never become a Task resume source, even after coordinator restart.
+    let gad_member = if let grok_build::task::types::SubagentOwner::Gad {
+        run_id,
+        node_id,
+        generation,
+        role,
+    } = &request.owner
+    {
+        let member = ctx
+            .gad
+            .as_ref()
+            .and_then(|host| host.activation(&request.id));
+        let Some(member) = member.filter(|m| {
+            !is_wake
+                && !request.fork_context
+                && request.resume_from.is_none()
+                && request.parent_session_id == ctx.parent_session_id
+                && m.matches(run_id, node_id, *generation, role)
+        }) else {
+            return child_run_output(
+                failure_result(&request, "Invalid or expired GAD activation"),
+                completion_data,
+                None,
+            );
+        };
+        Some(member)
+    } else {
+        None
+    };
+    let source = if is_wake {
+        Some(request.id.as_str())
+    } else {
+        request
+            .resume_from
+            .as_deref()
+            .filter(|s| xai_tool_types::is_not_sentinel(s))
+    };
+    if let Some(source) = source {
+        let marker = parent_dir.join("subagents").join(source).join("gad");
+        if !matches!(marker.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return child_run_output(
+                failure_result(&request, "Cannot resume a private GAD attempt"),
+                completion_data,
+                None,
+            );
+        }
+    }
     let team_owner = match &request.owner {
         grok_build::task::types::SubagentOwner::Smat {
             run_id, member_id, ..
@@ -986,6 +1037,24 @@ pub(crate) async fn run_shell_child(
         .unwrap_or_else(|| parent_session_dir.join("subagents").join(&subagent_id));
     #[cfg(not(test))]
     let subagent_meta_dir = parent_session_dir.join("subagents").join(&subagent_id);
+    if let Some(member) = &gad_member {
+        if Path::new(&child_session_info.cwd) != member.root
+            || std::fs::create_dir_all(&subagent_meta_dir)
+                .and_then(|()| {
+                    session::storage::write_bytes_atomic(
+                        &subagent_meta_dir.join("gad"),
+                        request.id.as_bytes(),
+                    )
+                })
+                .is_err()
+        {
+            return child_run_output(
+                failure_result(&request, "GAD workspace or owner marker unavailable"),
+                completion_data,
+                None,
+            );
+        }
+    }
     if let (Some(member), Some(owner)) = (&team_member, &team_owner) {
         if Path::new(&child_session_info.cwd) != member.root
             || std::fs::create_dir_all(&subagent_meta_dir)
@@ -1236,6 +1305,7 @@ pub(crate) async fn run_shell_child(
     .with_hunk_tracking_enabled(ctx.hunk_tracking_enabled);
     tool_ctx.subagent_event_tx = Some(ctx.subagent_event_tx.clone());
     tool_ctx.team_member = team_member;
+    tool_ctx.gad_member = gad_member;
     let active_agent_messages_enabled = ctx.active_agent_messages_enabled
         && agent_message_sender.is_some()
         && definition

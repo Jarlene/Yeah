@@ -12,7 +12,9 @@ Example with --k 2 --cost-usd 1 --seconds 60
 {"task":"parser","category":"coupled","trial":1,"group":"independent","attempt":2,"tests":["a","b"],"passed":["b"],"cost_usd":0.6,"seconds":58}
 {"task":"parser","category":"coupled","trial":1,"group":"smat","tests":["a","b"],"passed":["a","b"],"cost_usd":0.9,"seconds":54}
 
-Optional groups: single, task, fixed_append, fixed_edit, dynamic_append.
+Optional groups: single, task, fixed_append, fixed_edit, dynamic_append, gad, gad_no_split.
+For GAD comparisons supply internal_success (boolean) and tokens (integer)
+on every gad and gad_no_split checkpoint. Use max_nodes=1 for gad_no_split.
 Use coupled, loose, or sequential as the category. Every task/trial must
 include every supplied group. Results are JSON. Rates are in [0,1] and
 differences ending in _pp are percentage points. No model requests are made.
@@ -62,7 +64,7 @@ def read_rows(lines, k):
             require(isinstance(task, str) and task, "missing task name")
             require(category in ("coupled", "loose", "sequential"), "unknown category")
             require(group in ("independent", "smat", "single", "task", "fixed_append",
-                              "fixed_edit", "dynamic_append"), "unknown group")
+                              "fixed_edit", "dynamic_append", "gad", "gad_no_split"), "unknown group")
             trial = row["trial"]
             step, attempt = row.get("checkpoint", 1), row.get("attempt", 1)
             require(all(type(n) is int and n > 0 for n in (trial, step, attempt)),
@@ -75,7 +77,12 @@ def read_rows(lines, k):
             groups.add(group)
             attempts = runs[task, trial].setdefault(group, {}).setdefault(step, {})
             require(attempt not in attempts, "duplicate checkpoint for attempt")
-            attempts[attempt] = (amount(row["cost_usd"]), amount(row["seconds"]), passed)
+            metrics = {}
+            if group in ("gad", "gad_no_split"):
+                require(type(row["internal_success"]) is bool, "expected internal_success boolean")
+                require(type(row["tokens"]) is int and row["tokens"] >= 0, "invalid tokens")
+                metrics = dict(internal_success=row["internal_success"], tokens=row["tokens"])
+            attempts[attempt] = (amount(row["cost_usd"]), amount(row["seconds"]), passed, metrics)
         except (ValueError, KeyError, TypeError, InvalidOperation) as error:
             raise ValueError(f"line {line_number}: {error}") from error
     require({"independent", "smat"} <= groups, "need independent and smat groups")
@@ -87,7 +94,7 @@ def select(checkpoints, count, test_count, budget, seconds):
     previous, chosen = {}, None
     for step, attempts in sorted(checkpoints.items()):
         require(len(attempts) == count, f"checkpoint {step} has incomplete attempts")
-        for attempt, (cost, duration, _) in attempts.items():
+        for attempt, (cost, duration, _, _) in attempts.items():
             old_cost, old_duration = previous.get(attempt, (0, 0))
             require(cost >= old_cost and duration >= old_duration, "decreasing cost or time")
             previous[attempt] = cost, duration
@@ -97,7 +104,8 @@ def select(checkpoints, count, test_count, budget, seconds):
             successes = [item[2] for item in attempts.values()]
             chosen = dict(checkpoint=step, cost_usd=cost, seconds=wall,
                           coverage=len(set.union(*successes)) / test_count,
-                          solved=int(any(len(ids) == test_count for ids in successes)))
+                          solved=int(any(len(ids) == test_count for ids in successes)),
+                          **attempts[1][3])
     require(chosen is not None, "no affordable checkpoint; include earlier checkpoints")
     return chosen
 
@@ -128,7 +136,22 @@ def aggregate(pairs, groups):
                 without_largest_gain_pp=statistics.fmean(sorted(deltas)[:-1])
                 if len(deltas) > 1 else None,
             )
-    return dict(tasks=len(by_task), pairs=len(pairs), means=scores, smat_minus=paired)
+    result = dict(tasks=len(by_task), pairs=len(pairs), means=scores, smat_minus=paired)
+    for group in groups & {"gad", "gad_no_split"}:
+        accepted = [p["results"][group] for p in pairs if p["results"][group]["internal_success"]]
+        scores[group]["false_accept_rate"] = (
+            statistics.fmean(1 - run["solved"] for run in accepted) if accepted else None
+        )
+    if {"gad", "gad_no_split"} <= groups:
+        common = [p["results"] for p in pairs if p["results"]["gad"]["solved"]
+                  and p["results"]["gad_no_split"]["solved"]]
+        result["gad_ablation"] = dict(
+            solved_gain_pp=100 * (scores["gad"]["solved"] - scores["gad_no_split"]["solved"]),
+            jointly_solved=len(common),
+            median_tokens={g: statistics.median(r[g]["tokens"] for r in common) if common else None
+                           for g in ("gad", "gad_no_split")},
+        )
+    return result
 
 
 def compare(lines, k, budget, seconds):
@@ -183,6 +206,13 @@ def self_test():
     assert both["overall"]["smat_minus"]["independent"]["coverage"]["mean_pp"] == -25
     assert both["overall"]["smat_minus"]["independent"]["coverage"]["without_largest_gain_pp"] == -50
     assert both["by_category"]["sequential"]["means"]["smat"]["solved"] == 1
+    gad = [json.dumps(dict(smat, group=g, tokens=50, internal_success=True,
+                           passed=["a"] if g == "gad_no_split" else ["a", "b"]))
+           for g in ("gad", "gad_no_split")]
+    comparison = compare(lines + gad, 2, 2, 60)["overall"]
+    assert comparison["gad_ablation"]["solved_gain_pp"] == 100
+    assert comparison["gad_ablation"]["jointly_solved"] == 0
+    assert comparison["means"]["gad_no_split"]["false_accept_rate"] == 1
     for invalid in (lines[1:], lines + lines, lines + [json.dumps(dict(smat, trial=2))]):
         try:
             compare(invalid, 2, 2, 60)

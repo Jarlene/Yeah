@@ -1298,6 +1298,9 @@ impl SessionActor {
         } else {
             goal_slash_and_harness_available(self.goal_enabled, tool_names)
         };
+        let can_delegate = tool_names
+            .iter()
+            .any(|n| n == "spawn_subagent" || n == "task");
         slash_commands::CommandAvailability {
             feedback: self.feedback_manager.is_enabled(),
             memory: self.memory.is_enabled() && can_read_memory,
@@ -1311,10 +1314,12 @@ impl SessionActor {
             plugins: self.plugin_registry.borrow().is_some(),
             goal,
             jaz: self.jaz_available(),
-            smat: self.tool_context.smat.is_some()
-                && tool_names
-                    .iter()
-                    .any(|n| n == "spawn_subagent" || n == "task"),
+            smat: self.tool_context.smat.is_some() && can_delegate,
+            gad: self
+                .tool_context
+                .gad
+                .as_ref()
+                .is_some_and(|host| can_delegate || host.busy()),
             workflows: tool_names.iter().any(|n| {
                 n == xai_grok_tools::implementations::grok_build::workflow::WORKFLOW_TOOL_NAME
             }),
@@ -1338,7 +1343,16 @@ impl SessionActor {
     ) -> Arc<parking_lot::Mutex<crate::session::workflow::tracker::WorkflowTracker>> {
         self.workflow_manager.lock().await.tracker()
     }
+    fn gad_active(&self) -> bool {
+        self.tool_context
+            .gad
+            .as_ref()
+            .is_some_and(|host| host.busy())
+    }
     pub(crate) async fn is_busy(&self) -> bool {
+        if self.gad_active() {
+            return true;
+        }
         if self
             .tool_context
             .smat

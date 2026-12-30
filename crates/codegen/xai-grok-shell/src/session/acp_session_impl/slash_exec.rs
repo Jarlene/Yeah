@@ -1,6 +1,88 @@
 use super::*;
 
 impl SessionActor {
+    async fn gad_command(self: &Arc<Self>, input: &str) -> Result<String, String> {
+        use crate::session::workflow::tracker::WorkflowRunStatus;
+        use xai_grok_tools::implementations::grok_build::task::backend::ChannelBackend;
+        let host = self.tool_context.gad.as_ref().ok_or("GAD disabled")?;
+        match input {
+            "status" | "graph" => return Ok(host.inspect(input)),
+            "stop" => {
+                host.stop();
+                return Ok(if host.busy() {
+                    "Stopping GAD…".into()
+                } else {
+                    host.inspect("status")
+                });
+            }
+            _ if input.starts_with("start ") || input.starts_with("resume ") => {}
+            _ => return Ok(crate::session::gad::USAGE.into()),
+        }
+        if host.busy() {
+            return Err("A GAD run is already active.".into());
+        }
+        if !self.command_availability().await.gad {
+            return Err("GAD requires Task access".into());
+        }
+        if self.goal_tracker.lock().is_active()
+            || self.tool_context.smat.as_ref().is_some_and(|h| h.busy())
+        {
+            return Err("Pause /goal or stop /smat before starting GAD.".into());
+        }
+        let parent = self.session_id_string();
+        let bridge = self.tool_bridge_handle();
+        let active_workflow = self
+            .workflow_tracker()
+            .await
+            .lock()
+            .list()
+            .iter()
+            .any(|run| run.status == WorkflowRunStatus::Active);
+        if active_workflow
+            || !self.list_active_subagents().await.is_empty()
+            || bridge.list_background_tasks().await.iter().any(|task| {
+                task.is_outstanding()
+                    && task
+                        .owner_session_id
+                        .as_deref()
+                        .is_none_or(|owner| owner == parent)
+            })
+        {
+            return Err(
+                "Wait for active workflows, subagents and background commands before starting GAD."
+                    .into(),
+            );
+        }
+        let tx = self
+            .tool_context
+            .subagent_event_tx
+            .clone()
+            .ok_or("No subagent coordinator")?;
+        let dir = crate::session::persistence::ensure_owner_only_session_dir(&self.session_info)
+            .map_err(|e| e.to_string())?;
+        let tools = crate::session::gad::root_tools(&bridge, self.plan_mode.lock().is_active());
+        let (message, driver) = host
+            .launch(
+                input,
+                parent.clone(),
+                dir,
+                self.tool_context.cwd.to_path_buf(),
+                ChannelBackend::for_session(tx, parent),
+                tools,
+            )
+            .await?;
+        let session = Arc::downgrade(self);
+        tokio::task::spawn_local(async move {
+            let report = driver.run().await;
+            if let Some(session) = session.upgrade() {
+                session
+                    .send_host_turn_slash_command_output(&format!("\n{report}\n"))
+                    .await;
+            }
+        });
+        Ok(message)
+    }
+
     async fn smat_command(self: &Arc<Self>, input: &str) -> Result<String, String> {
         use xai_grok_tools::implementations::grok_build::task::backend::ChannelBackend;
         let host = self.tool_context.smat.as_ref().ok_or("SMAT disabled")?;
@@ -16,6 +98,9 @@ impl SessionActor {
             }
             _ if input.starts_with("start ") || input.starts_with("resume ") => {}
             _ => return Ok(crate::session::smat::USAGE.into()),
+        }
+        if self.gad_active() {
+            return Err("Stop /gad before starting SMAT.".into());
         }
         if !self.command_availability().await.smat {
             return Err("SMAT requires Task access".into());
@@ -807,6 +892,14 @@ impl SessionActor {
             BuiltinAction::GoalSet { .. } => {
                 unreachable!("GoalSet is intercepted in handle_prompt")
             }
+            BuiltinAction::Gad { input } => {
+                let message = self
+                    .gad_command(&input)
+                    .await
+                    .unwrap_or_else(|e| format!("GAD: {e}"));
+                self.send_host_turn_slash_command_output(&message).await;
+                ok_end_turn(0, None)
+            }
             BuiltinAction::Smat { input } => {
                 let message = self
                     .smat_command(&input)
@@ -817,6 +910,13 @@ impl SessionActor {
             }
             BuiltinAction::Jaz { input } => self.execute_jaz_command(&input).await,
             BuiltinAction::DeepResearch { query } => {
+                if self.gad_active() {
+                    self.send_host_turn_slash_command_output(
+                        "Stop /gad before launching a workflow.",
+                    )
+                    .await;
+                    return ok_end_turn(0, None);
+                }
                 if query.is_empty() {
                     self.send_host_turn_slash_command_output(
                         "Usage: /deep-research <query>\nResearch with bounded parallel agents, \

@@ -52,6 +52,7 @@ fn resolve_standalone_memory_mode(
 pub struct SubagentsConfig {
     #[serde(default)]
     pub(crate) smat: crate::session::smat::Settings,
+    pub(crate) gad: crate::session::gad::Settings,
     /// Whether subagent support is enabled. Defaults to `true`, so a `[subagents]` table that only tunes limits, models, or toggles keeps subagents on.
     pub enabled: bool,
     /// Raw `[subagents] max_depth` (i64 so out-of-range parses; clamped to at least 1 at resolve).
@@ -89,6 +90,7 @@ impl Default for SubagentsConfig {
     fn default() -> Self {
         SubagentsConfig {
             smat: Default::default(),
+            gad: Default::default(),
             enabled: true,
             max_depth: None,
             max_concurrent: None,

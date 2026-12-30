@@ -67,6 +67,9 @@ impl SessionActor {
         if let Some(host) = &self.tool_context.smat {
             host.stop();
         }
+        if let Some(host) = &self.tool_context.gad {
+            host.stop();
+        }
         if let Some(event_tx) = self.tool_context.subagent_event_tx.clone() {
             use xai_grok_tools::implementations::grok_build::task::backend::ChannelBackend;
             let backend = ChannelBackend::for_session(event_tx, self.session_id_string());

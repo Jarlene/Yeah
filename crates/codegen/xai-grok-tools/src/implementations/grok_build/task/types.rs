@@ -51,6 +51,12 @@ pub enum SubagentOwner {
         member_id: String,
         generation: u64,
     },
+    Gad {
+        run_id: String,
+        node_id: String,
+        generation: u64,
+        role: String,
+    },
 }
 
 impl SubagentOwner {
@@ -62,7 +68,7 @@ impl SubagentOwner {
 
     pub fn workflow_run_id(&self) -> Option<&str> {
         match self {
-            Self::Task | Self::Smat { .. } => None,
+            Self::Task | Self::Smat { .. } | Self::Gad { .. } => None,
             Self::Workflow { run_id } => Some(run_id),
         }
     }
@@ -73,6 +79,14 @@ impl SubagentOwner {
 
     pub fn is_smat(&self) -> bool {
         matches!(self, Self::Smat { .. })
+    }
+
+    pub fn is_gad(&self) -> bool {
+        matches!(self, Self::Gad { .. })
+    }
+
+    pub(super) fn is_team(&self) -> bool {
+        self.is_smat() || self.is_gad()
     }
 
     /// Private runs keep their own communication and wake semantics.
