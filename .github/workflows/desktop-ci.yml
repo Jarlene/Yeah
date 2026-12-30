@@ -34,9 +34,14 @@ jobs:
             ct: [CT-003, CT-005, CT-006]
     env:
       CARGO_TERM_COLOR: always
-      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-${{ matrix.platform }}
-      DESKTOP_CI_OUT_DIR: ${{ runner.temp }}/desktop-ci-${{ matrix.platform }}
     steps:
+      - name: Set desktop temporary paths
+        shell: bash
+        run: |
+          {
+            echo "GROK_DESKTOP_HOME=$RUNNER_TEMP/grok-desktop-${{ matrix.platform }}"
+            echo "DESKTOP_CI_OUT_DIR=$RUNNER_TEMP/desktop-ci-${{ matrix.platform }}"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build native Agent Desktop from the Grok workspace
@@ -62,7 +67,7 @@ jobs:
           sudo apt-get install -y xvfb
           echo "DISPLAY=:99" >> "$GITHUB_ENV"
           Xvfb :99 -screen 0 1280x800x24 &
-      - name: Compatibility checks ${{ matrix.ct }}
+      - name: Compatibility checks ${{ join(matrix.ct, ', ') }}
         shell: bash
         run: |
           set -euo pipefail
@@ -85,9 +90,14 @@ jobs:
     timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
-      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-linux-wayland
-      DESKTOP_CI_OUT_DIR: ${{ runner.temp }}/desktop-ci-linux-wayland
     steps:
+      - name: Set desktop temporary paths
+        shell: bash
+        run: |
+          {
+            echo "GROK_DESKTOP_HOME=$RUNNER_TEMP/grok-desktop-linux-wayland"
+            echo "DESKTOP_CI_OUT_DIR=$RUNNER_TEMP/desktop-ci-linux-wayland"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Install headless Wayland
@@ -125,9 +135,14 @@ jobs:
     timeout-minutes: 20
     env:
       CARGO_TERM_COLOR: always
-      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-unknown
-      DESKTOP_CI_OUT_DIR: ${{ runner.temp }}/desktop-ci-unknown
     steps:
+      - name: Set desktop temporary paths
+        shell: bash
+        run: |
+          {
+            echo "GROK_DESKTOP_HOME=$RUNNER_TEMP/grok-desktop-unknown"
+            echo "DESKTOP_CI_OUT_DIR=$RUNNER_TEMP/desktop-ci-unknown"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Non-ASCII path and ISO-8601 (CT-006)

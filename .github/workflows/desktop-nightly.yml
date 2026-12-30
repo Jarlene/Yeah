@@ -31,10 +31,15 @@ jobs:
             ct: [CT-004]
     env:
       CARGO_TERM_COLOR: always
-      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-nightly-${{ matrix.platform }}
-      DESKTOP_CI_OUT_DIR: ${{ runner.temp }}/desktop-ci-nightly-${{ matrix.platform }}
       GROK_TEST_TIER: nightly
     steps:
+      - name: Set desktop temporary paths
+        shell: bash
+        run: |
+          {
+            echo "GROK_DESKTOP_HOME=$RUNNER_TEMP/grok-desktop-nightly-${{ matrix.platform }}"
+            echo "DESKTOP_CI_OUT_DIR=$RUNNER_TEMP/desktop-ci-nightly-${{ matrix.platform }}"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Matrix expansion and CT assignment
@@ -64,7 +69,7 @@ jobs:
           sleep 2
           echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
           echo "WAYLAND_DISPLAY=wayland-ci" >> "$GITHUB_ENV"
-      - name: Nightly compatibility checks ${{ matrix.ct }}
+      - name: Nightly compatibility checks ${{ join(matrix.ct, ', ') }}
         shell: bash
         run: |
           set -euo pipefail

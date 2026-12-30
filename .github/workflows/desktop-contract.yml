@@ -19,8 +19,11 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: always
-      GROK_DESKTOP_HOME: ${{ runner.temp }}/grok-desktop-contract
     steps:
+      - name: Set desktop temporary paths
+        shell: bash
+        run: |
+          echo "GROK_DESKTOP_HOME=$RUNNER_TEMP/grok-desktop-contract" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Frozen contract counts
