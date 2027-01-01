@@ -86,17 +86,26 @@ impl SessionActor {
     async fn smat_command(self: &Arc<Self>, input: &str) -> Result<String, String> {
         use xai_grok_tools::implementations::grok_build::task::backend::ChannelBackend;
         let host = self.tool_context.smat.as_ref().ok_or("SMAT disabled")?;
+        let (op, id) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
         match input {
-            "board" | "status" => return Ok(host.inspect(input)),
-            "stop" => {
-                host.stop();
+            "board" | "status" | "topology" => return Ok(host.inspect(input)),
+            _ if op == "stop" => {
+                if id.is_empty() {
+                    host.stop();
+                } else {
+                    host.stop_id(id)?;
+                }
                 return Ok(if host.busy() {
                     "Stopping SMAT…".into()
                 } else {
                     host.inspect("status")
                 });
             }
-            _ if input.starts_with("start ") || input.starts_with("resume ") => {}
+            _ if !id.is_empty()
+                && matches!(
+                    op,
+                    "start" | "resume" | "status" | "topology" | "reconcile" | "verify" | "apply"
+                ) => {}
             _ => return Ok(crate::session::smat::USAGE.into()),
         }
         if self.gad_active() {
@@ -117,6 +126,23 @@ impl SessionActor {
             &self.tool_bridge_handle(),
             self.plan_mode.lock().is_active(),
         );
+        if !matches!(op, "start" | "resume") {
+            let (id, check) = match (op, id.split_once(" -- ")) {
+                ("verify", Some((id, command))) => (id, Some((command, &self.tool_context))),
+                _ => (id, None),
+            };
+            return host
+                .saved_command(
+                    op,
+                    id,
+                    &parent,
+                    &dir,
+                    self.tool_context.cwd.as_path(),
+                    &tools,
+                    check,
+                )
+                .await;
+        }
         let (message, driver) = host
             .launch(
                 input,

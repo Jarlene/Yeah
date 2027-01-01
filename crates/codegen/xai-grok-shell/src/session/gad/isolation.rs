@@ -158,7 +158,7 @@ impl Run {
 
 // Keep the existing terminal approval and evidence pipeline. Shell commands
 // receive a disposable checkout and no filesystem write access outside it.
-pub(super) fn check_command(root: &Path, command: &str) -> Result<String, String> {
+pub(in crate::session) fn check_command(root: &Path, command: &str) -> Result<String, String> {
     let quote = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
     let dir = quote(root.to_str().ok_or("Non UTF-8 GAD checkout")?);
     let cmd = quote(command);

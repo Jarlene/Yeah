@@ -1,7 +1,10 @@
 //! Durable state of one team. The host serializes transitions and persists a
 //! candidate snapshot before acknowledging it or executing its pending work.
 
-use std::collections::BTreeMap;
+mod recovery;
+mod topology;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -172,14 +175,70 @@ pub(crate) struct Member {
     pub(crate) state: MemberState,
     #[serde(flatten)]
     pub(crate) mailbox: Mailbox,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    watches: BTreeSet<String>,
     pub(crate) summary: String,
     pub(crate) outcome: String,
     pub(crate) refs: Vec<String>,
     pub(crate) remaining: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_up: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    reopened_claims: Vec<u64>,
+    #[serde(default)]
+    pub(crate) tokens: u64,
+    #[serde(default)]
+    retried_truncation: bool,
     queued_at: u64,
 }
 
 impl Member {
+    fn unfinished_work(&self) -> Option<&str> {
+        // Older clients sometimes serialized an empty list into this string field.
+        self.remaining
+            .as_deref()
+            .filter(|s| !matches!(s.trim(), "" | "[]"))
+    }
+
+    fn completed(&self) -> bool {
+        self.state == MemberState::Retired
+            && self.outcome == "completed"
+            && !self.summary.trim().is_empty()
+            && self.unfinished_work().is_none()
+    }
+
+    // A request-local preview never advances the durable inbox cursor.
+    pub(super) fn unread_preview(&self) -> Value {
+        const MAX_MESSAGES: usize = 8;
+        const PREVIEW_BYTES: usize = 384;
+        let mailbox = &self.mailbox;
+        let start = mailbox
+            .inbox
+            .partition_point(|m| m.id <= mailbox.read_through);
+        let omitted = (mailbox.inbox.len() - start).saturating_sub(MAX_MESSAGES);
+        let messages: Vec<_> = mailbox
+            .inbox
+            .iter()
+            .skip(start + omitted)
+            .map(|message| {
+                let body = &message.body;
+                let preview = if message.from == "team_board" && body.len() > PREVIEW_BYTES {
+                    // Digests grow at the end. Keep the newest complete note pointers.
+                    let tail = &body[body.ceil_char_boundary(body.len() - PREVIEW_BYTES)..];
+                    tail.split_once('\n').map_or(tail, |(_, rest)| rest)
+                } else {
+                    &body[..body.floor_char_boundary(PREVIEW_BYTES)]
+                };
+                json!({
+                    "id":message.id, "from":message.from, "preview":preview,
+                    "truncated":preview.len() < body.len()
+                })
+            })
+            .collect();
+        json!({"signal_seq":mailbox.signal_seq,"after_id":mailbox.read_through,
+            "omitted":omitted,"messages":messages})
+    }
+
     fn queued(
         id: String,
         recruited_by: Option<String>,
@@ -197,11 +256,54 @@ impl Member {
             inherit,
             state: MemberState::Queued,
             mailbox: Mailbox::default(),
+            watches: BTreeSet::new(),
             summary: String::new(),
             outcome: String::new(),
             refs: Vec::new(),
             remaining: None,
+            follow_up: None,
+            reopened_claims: Vec::new(),
+            tokens: 0,
+            retried_truncation: false,
             queued_at: revision,
+        }
+    }
+
+    fn watches(&self, key: &str) -> bool {
+        self.watches.iter().any(|prefix| key.starts_with(prefix))
+    }
+
+    fn board_update(&mut self, note: &Note, now: u64) {
+        let pointer = format!(
+            "{} #{} v{} by {}{}",
+            note.kind,
+            note.note_id,
+            note.version,
+            note.last_editor,
+            if note.deleted { " withdrawn" } else { "" }
+        );
+        let deadline = self.mailbox.wake_at;
+        // Only extend an unread digest. An acknowledged message is immutable.
+        if let Some(last) = self.mailbox.inbox.last_mut()
+            && last.from == "team_board"
+            && last.id > self.mailbox.read_through
+        {
+            last.body.push('\n');
+            last.body.push_str(&pointer);
+            // An active peer may already have seen the earlier digest preview.
+            self.mailbox.signal_seq = self.mailbox.signal_seq.saturating_add(1);
+        } else {
+            self.mailbox
+                .deliver("team_board", pointer, note.revision, "team_member");
+        }
+        if self.state == MemberState::Waiting {
+            if note.kind == "blocker" {
+                self.requeue(note.revision);
+            } else {
+                // Coalesce a burst without extending the first update's deadline.
+                self.mailbox.wake_at =
+                    Some(deadline.unwrap_or(u64::MAX).min(now.saturating_add(2)));
+            }
         }
     }
 
@@ -250,6 +352,9 @@ struct Note {
     offer: Option<Offer>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_handoff: Option<String>,
+    // Result notes must be created after the most recent transfer of ownership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    accepted_after: Option<u64>,
     last_editor: String,
     version: u64,
     revision: u64,
@@ -297,6 +402,13 @@ struct Receipt {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Delivery {
+    Candidate,
+    Applied,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Run {
     schema_version: u32,
     pub(crate) run_id: String,
@@ -309,6 +421,10 @@ pub(crate) struct Run {
     pub(crate) attempts: usize,
     pub(crate) revision: u64,
     pub(crate) reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) delivery: Option<Delivery>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) candidate_check: Option<String>,
     notes: Vec<Note>,
     receipts: BTreeMap<String, Receipt>,
 }
@@ -352,6 +468,18 @@ impl Capacity {
 }
 
 impl Run {
+    pub(super) fn inbox_concentrated(&self, session_id: &str) -> bool {
+        let mut total = 0;
+        let mut received = 0;
+        for member in self.members.values() {
+            total += member.mailbox.inbox.len();
+            if member.session_id == session_id {
+                received = member.mailbox.inbox.len();
+            }
+        }
+        total >= 8 && received * 2 > total
+    }
+
     pub(super) fn capacity(&self) -> Capacity {
         let active = self
             .members
@@ -397,6 +525,8 @@ impl Run {
             attempts: 0,
             revision: 1,
             reason: String::new(),
+            delivery: None,
+            candidate_check: None,
             notes: Vec::new(),
             receipts: BTreeMap::new(),
         })
@@ -419,6 +549,26 @@ impl Run {
         self.attempts += 1;
         self.revision += 1;
         Some(member.clone())
+    }
+
+    pub(super) fn retry_truncated(&mut self, id: &str) -> bool {
+        let capacity = self.capacity();
+        if self.status != RunStatus::Running || capacity.remaining_attempts <= capacity.queued {
+            return false;
+        }
+        let Some(member) = self.members.get_mut(id) else {
+            return false;
+        };
+        if member.state != MemberState::Active || member.retried_truncation {
+            return false;
+        }
+        self.revision += 1;
+        member.retried_truncation = true;
+        member.mailbox.signal(
+            "Previous output hit max_tokens. Check existing work before resuming. Use smaller calls and a short report. Do not repeat completed actions.".into(),
+        );
+        member.requeue(self.revision);
+        true
     }
 
     pub(crate) fn complete(
@@ -456,11 +606,7 @@ impl Run {
                 MemberState::Retired
             };
             member.mailbox.wake_at = None;
-            let unfinished = member.outcome != "completed"
-                || member
-                    .remaining
-                    .as_deref()
-                    .is_some_and(|s| !s.trim().is_empty());
+            let unfinished = !member.completed();
             self.release_claims(id, unfinished);
         }
         self.tick(now);
@@ -482,13 +628,16 @@ impl Run {
                     continue;
                 }
                 note.owner = None;
+                if let Some(member) = self.members.get_mut(id) {
+                    member.reopened_claims.push(note.note_id);
+                }
                 let offer = note.offer.get_or_insert_with(|| Offer {
                     target: None,
                     handoff: self
                         .members
                         .get(id)
-                        .and_then(|m| m.remaining.clone())
-                        .filter(|s| !s.trim().is_empty())
+                        .and_then(Member::unfinished_work)
+                        .map(str::to_owned)
                         .unwrap_or_else(|| {
                             format!(
                                 "{id} left unfinished work. Verify the workspace before continuing."
@@ -517,6 +666,52 @@ impl Run {
         }
     }
 
+    fn coverage(&self, id: u64) -> Option<&Note> {
+        let claim = self.notes.get(usize::try_from(id).ok()?.checked_sub(1)?)?;
+        let owner = claim.owner.as_ref()?;
+        let after = claim.accepted_after?;
+        if claim.kind != "claim" || !claim.deleted || !self.members.get(owner)?.completed() {
+            return None;
+        }
+        // A later correction or withdrawal supersedes old evidence for the same key.
+        self.notes
+            .iter()
+            .rev()
+            .find(|note| note.kind == "result" && &note.author == owner && note.key == claim.key)
+            .filter(|note| {
+                note.note_id > after
+                    && note.revision < claim.revision
+                    && !note.deleted
+                    && note.last_editor == *owner
+                    && note.refs.iter().any(|r| !r.trim().is_empty())
+            })
+    }
+
+    fn completion_issues(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        for note in self.notes.iter().filter(|n| n.offer.is_some()) {
+            issues.push(format!("claim #{} awaits handoff", note.note_id));
+        }
+        for m in self.members.values().filter(|m| !m.completed()) {
+            if !m.reopened_claims.is_empty()
+                && m.reopened_claims
+                    .iter()
+                    .all(|&id| self.coverage(id).is_some())
+            {
+                continue;
+            }
+            let cause = match m.outcome.as_str() {
+                "completed" if m.summary.trim().is_empty() => "missing summary",
+                "completed" => "remaining work",
+                "partial" => "partial",
+                "failed" => "failed",
+                _ => "missing outcome",
+            };
+            issues.push(format!("{} {cause}", m.id));
+        }
+        issues
+    }
+
     pub(crate) fn tick(&mut self, now: u64) -> bool {
         if self.status != RunStatus::Running {
             return false;
@@ -527,23 +722,22 @@ impl Run {
                 && member.mailbox.wake_at.is_some_and(|t| t <= now)
             {
                 self.revision += 1;
-                member.signal("timeout".into(), self.revision);
+                if member.mailbox.has_unread() {
+                    member.requeue(self.revision);
+                } else {
+                    member.signal("timeout".into(), self.revision);
+                }
             }
         }
         if self.members.values().all(|m| m.state.done()) {
-            let success = !self.notes.iter().any(|n| n.offer.is_some())
-                && self.members.values().all(|m| {
-                    m.outcome == "completed"
-                        && !m.summary.trim().is_empty()
-                        && m.remaining.as_deref().is_none_or(str::is_empty)
-                });
+            let issues = self.completion_issues();
             self.stop(
-                if success {
+                if issues.is_empty() {
                     RunStatus::Succeeded
                 } else {
                     RunStatus::Partial
                 },
-                String::new(),
+                issues.join("; "),
             );
         } else if !self.members.values().any(|m| m.state.in_flight())
             && self.attempts >= self.limits.max_attempts
@@ -638,6 +832,23 @@ impl Run {
                 capacity.queued,
                 count(MemberState::Waiting),
             ));
+        } else {
+            match self.delivery {
+                Some(Delivery::Candidate) => report.push_str(&format!(
+                    "\nWorking tree unchanged. Inspect the isolated candidate with /smat verify {}",
+                    self.run_id
+                )),
+                Some(Delivery::Applied) => report.push_str("\nApplied to working tree."),
+                None => {}
+            }
+            if self.delivery.is_some() {
+                report.push_str(&format!(
+                    "\nCandidate check: {}",
+                    self.candidate_check.as_deref().unwrap_or("not run")
+                ));
+            }
+            let refs = self.members.values().filter(|m| !m.refs.is_empty()).count();
+            report.push_str(&format!("\n{refs}/{} members supplied references. Member claims are not independently verified.",self.members.len()));
         }
         for m in self.members.values() {
             report.push_str(&format!("\n{} {:?} {}", m.id, m.state, m.summary));
@@ -660,8 +871,23 @@ impl Run {
                     .count();
                 report.push_str(&format!(" · {unread} unread"));
             }
-            if let Some(left) = &m.remaining {
+            if let Some(left) = m.unfinished_work() {
                 report.push_str(&format!("\nRemaining: {left}"));
+            }
+            if let Some(note) = &m.follow_up {
+                report.push_str(&format!("\nFollow-up: {note}"));
+            }
+            for &id in &m.reopened_claims {
+                if let Some(result) = self.coverage(id) {
+                    report.push_str(&format!(
+                        "\nClaim #{id} covered by {} · result #{} · {}",
+                        result.author,
+                        result.note_id,
+                        result.refs.join(", ")
+                    ));
+                } else {
+                    report.push_str(&format!("\nClaim #{id} lacks takeover evidence"));
+                }
             }
             if !m.refs.is_empty() {
                 report.push_str(&format!("\nReferences: {}", m.refs.join(", ")));
@@ -697,6 +923,7 @@ impl Run {
 // Advertise open offers to everyone via list/search, but wake only one peer.
 fn notify_offer(members: &mut BTreeMap<String, Member>, note: &Note, from: &str) {
     let Some(offer) = &note.offer else { return };
+    let lead = members.get(from).and_then(|m| m.recruited_by.clone());
     let recipient = members
         .values_mut()
         .filter(|m| {
@@ -704,12 +931,47 @@ fn notify_offer(members: &mut BTreeMap<String, Member>, note: &Note, from: &str)
                 && m.state.accepts_messages()
                 && offer.target.as_ref().is_none_or(|id| id == &m.id)
         })
-        .min_by_key(|m| !matches!(m.state, MemberState::Waiting | MemberState::Parking));
+        .min_by_key(|m| {
+            let same_group = m.recruited_by.as_deref() == Some(from)
+                || lead
+                    .as_ref()
+                    .is_some_and(|id| m.recruited_by.as_ref() == Some(id));
+            (
+                !matches!(m.state, MemberState::Waiting | MemberState::Parking),
+                m.mailbox.has_unread(),
+                !same_group,
+                lead.as_ref() != Some(&m.id),
+            )
+        });
     if let Some(peer) = recipient {
+        let recovery = if note.owner.is_none() {
+            " After accepting, post a result with the same claim key and verification refs before releasing it."
+        } else {
+            ""
+        };
         peer.deliver(from, format!(
-            "Claim #{} v{} offered. Check team_board search and accept before working. Handoff: {}",
+            "Claim #{} v{} offered. Check team_board search and accept before working.{recovery} Handoff: {}",
             note.note_id, note.version, offer.handoff
         ), note.revision);
+        // On failure the candidate gets the handoff, dependent peers get a pointer.
+        if note.owner.is_none()
+            && let Some(key) = note.key.as_deref()
+        {
+            let candidate = peer.id.clone();
+            for watcher in members
+                .values_mut()
+                .filter(|m| m.id != candidate && m.state.accepts_messages() && m.watches(key))
+            {
+                watcher.deliver(
+                    "team_board",
+                    format!(
+                        "Claim #{} v{} reopened after {from} left. Check current ownership.",
+                        note.note_id, note.version
+                    ),
+                    note.revision,
+                );
+            }
+        }
     }
 }
 
@@ -720,6 +982,14 @@ enum Operation {
     Send {
         target: String,
         body: String,
+        #[serde(default)]
+        cc: Vec<String>,
+    },
+    Watch {
+        prefix: String,
+    },
+    Unwatch {
+        prefix: String,
     },
     Inbox {
         after_id: Option<u64>,
@@ -746,6 +1016,7 @@ enum Operation {
         #[serde(default)]
         refs: Vec<String>,
         remaining: Option<String>,
+        follow_up: Option<String>,
     },
     Post {
         kind: String,
@@ -755,6 +1026,8 @@ enum Operation {
         refs: Vec<String>,
     },
     Search {
+        #[serde(default)]
+        compact: bool,
         note_id: Option<u64>,
         kind: Option<String>,
         query: Option<String>,
@@ -866,6 +1139,7 @@ impl Run {
         }
         // A read must always see current notes. Never persist a duplicate of their old bodies.
         if let Operation::Search {
+            compact,
             note_id,
             kind,
             query,
@@ -877,6 +1151,7 @@ impl Run {
         {
             return self.search(
                 member,
+                compact,
                 note_id,
                 kind,
                 query,
@@ -887,7 +1162,7 @@ impl Run {
             );
         }
         let revision = self.revision + 1;
-        let result = match action {
+        let mut result = match action {
             Operation::List {} => {
                 let mut claims: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
                 let mut offers = Vec::new();
@@ -912,27 +1187,102 @@ impl Run {
                     .map(|m| {
                         json!({
                             "member_id":m.id, "state":m.state, "recruited_by":m.recruited_by,
+                            "unread":m.mailbox.has_unread(), "tokens":m.tokens,
                             "claims":claims.remove(m.id.as_str()).unwrap_or_default(),
                             "can_send":m.id != member_id && m.state.accepts_messages()
                         })
                     })
                     .collect();
                 return Ok(
-                    json!({"member_id":member_id,"members":members,"offers":offers,"capacity":self.capacity(),
+                    json!({"member_id":member_id,"members":members,"offers":offers,"capacity":self.capacity(),"watches":member.watches,
                         "signal_seq":member.mailbox.signal_seq,"unread":member.mailbox.has_unread()}),
                 );
             }
-            Operation::Send { target, body } => {
+            Operation::Watch { prefix } | Operation::Unwatch { prefix } => {
+                check_text(&prefix)?;
+                let watches = &mut self.members.get_mut(member_id).ok_or("forbidden")?.watches;
+                if op == "watch" {
+                    watches.insert(prefix.trim().to_owned());
+                } else {
+                    watches.remove(prefix.trim());
+                }
+                json!({"watches":watches})
+            }
+            Operation::Send { target, body, cc } => {
                 check_text(&body)?;
-                if target == member_id {
-                    return Err("cannot send to self".into());
+                let mut recipients = cc.into_iter().collect::<BTreeSet<_>>();
+                let topic = target.strip_prefix("topic:");
+                if let Some(key) = target.strip_prefix("claim:") {
+                    let owner = self
+                        .notes
+                        .iter()
+                        .find(|n| {
+                            !n.deleted && n.kind == "claim" && n.key.as_deref() == Some(key.trim())
+                        })
+                        .and_then(|n| n.owner.as_ref())
+                        .ok_or("no_active_claim_owner")?;
+                    recipients.insert(owner.clone());
+                } else if target == "team" || topic.is_some() {
+                    if let Some(key) = topic {
+                        check_text(key)?;
+                    }
+                    recipients.extend(
+                        self.members
+                            .values()
+                            .filter(|peer| {
+                                peer.id != member_id
+                                    && peer.state.accepts_messages()
+                                    && topic.is_none_or(|key| peer.watches(key.trim()))
+                            })
+                            .map(|peer| peer.id.clone()),
+                    );
+                } else {
+                    recipients.insert(target.clone());
                 }
-                let peer = self.members.get_mut(&target).ok_or("unknown_member")?;
-                if !peer.state.accepts_messages() {
-                    return Err("member_unavailable".into());
+                if recipients.is_empty() {
+                    return Err("no_recipients".into());
                 }
-                peer.deliver(member_id, body, revision);
-                json!({"message_id":revision,"from":member_id,"target":target,"state":peer.state,"signal_seq":peer.mailbox.signal_seq})
+                // Validate the whole fan-out before mutating any mailbox.
+                for id in &recipients {
+                    if id == member_id {
+                        return Err("cannot send to self".into());
+                    }
+                    if !self
+                        .members
+                        .get(id)
+                        .ok_or("unknown_member")?
+                        .state
+                        .accepts_messages()
+                    {
+                        return Err("member_unavailable".into());
+                    }
+                }
+                let mut receipt = serde_json::Map::from_iter([
+                    ("message_id".into(), json!(revision)),
+                    ("from".into(), json!(member_id)),
+                    ("target".into(), json!(target)),
+                    ("recipients".into(), json!(recipients)),
+                ]);
+                // A copied report is already available to every peer on the board.
+                let body = if let Some(note) = self.notes.iter().rev().find(|n| {
+                    !n.deleted && n.kind == "result" && n.author == member_id && n.body == body
+                }) {
+                    receipt.insert("note_id".into(), json!(note.note_id));
+                    format!("See team_board result #{} v{}.", note.note_id, note.version)
+                } else {
+                    body
+                };
+                for id in &recipients {
+                    self.members
+                        .get_mut(id)
+                        .expect("validated recipient")
+                        .deliver(member_id, body.clone(), revision);
+                }
+                if let Some(peer) = self.members.get(&target) {
+                    receipt.insert("state".into(), json!(peer.state));
+                    receipt.insert("signal_seq".into(), json!(peer.mailbox.signal_seq));
+                }
+                Value::Object(receipt)
             }
             Operation::Inbox { after_id } => {
                 let unread = member.mailbox.has_unread();
@@ -1015,6 +1365,7 @@ impl Run {
                 outcome,
                 refs,
                 remaining,
+                follow_up,
             } => {
                 if self
                     .notes
@@ -1037,6 +1388,7 @@ impl Run {
                 own.outcome = outcome;
                 own.refs = refs;
                 own.remaining = remaining;
+                own.follow_up = follow_up;
                 json!({"state":"retiring", "revision":revision})
             }
             Operation::Offer {
@@ -1085,6 +1437,7 @@ impl Run {
                 note_id,
                 expected_version,
             }) => {
+                let last_note_id = self.notes.len() as u64;
                 let note = versioned_note(&mut self.notes, note_id, expected_version)?;
                 let offer = note.offer.as_ref().ok_or("no_pending_offer")?;
                 let owner = note.owner.clone();
@@ -1103,6 +1456,7 @@ impl Run {
                         if !is_owner && offer.target.as_deref().is_none_or(|t| t == member_id) =>
                     {
                         note.owner = Some(member_id.to_owned());
+                        note.accepted_after = Some(last_note_id);
                         note.last_handoff = note.offer.take().map(|o| o.handoff);
                         (owner, "accepted".to_owned())
                     }
@@ -1130,7 +1484,27 @@ impl Run {
                 body,
                 key,
                 refs,
-            } => self.post(member_id, kind, key, body, refs)?,
+            } => {
+                if kind == "result"
+                    && let Some(topic) = key.as_deref()
+                    && let Some(last) = self.notes.iter().rev().find(|n| {
+                        n.kind == "result"
+                            && n.author == member_id
+                            && n.key.as_deref() == Some(topic.trim())
+                    })
+                    && !last.deleted
+                    && last.body == body
+                    && last.refs == refs
+                {
+                    let mut receipt = last.receipt();
+                    if let Some(fields) = receipt.as_object_mut() {
+                        fields.insert("deduplicated".into(), json!(true));
+                    }
+                    receipt
+                } else {
+                    self.post(member_id, kind, key, body, refs)?
+                }
+            }
             Operation::Edit {
                 note_id,
                 expected_version,
@@ -1166,6 +1540,26 @@ impl Run {
             }
             Operation::Search { .. } => unreachable!(),
         };
+        if matches!(op, "post" | "edit" | "delete")
+            && let Some(fields) = result.as_object_mut()
+            && let Some(id) = fields.get("note_id").and_then(Value::as_u64)
+            && let Some(note) = self
+                .notes
+                .iter()
+                .rev()
+                .find(|n| n.note_id == id && n.revision == revision)
+            && note.kind != "claim"
+            && let Some(key) = note.key.as_deref()
+        {
+            let mut notified = Vec::new();
+            for peer in self.members.values_mut() {
+                if peer.id != member_id && peer.state.accepts_messages() && peer.watches(key) {
+                    peer.board_update(note, now);
+                    notified.push(&peer.id);
+                }
+            }
+            fields.insert("notified".into(), json!(notified));
+        }
         self.revision = revision;
         self.receipts.insert(
             key,
@@ -1212,6 +1606,7 @@ impl Run {
             owner: (kind == "claim").then(|| author.to_owned()),
             offer: None,
             last_handoff: None,
+            accepted_after: None,
             kind,
             key,
             author: author.into(),
@@ -1259,6 +1654,7 @@ impl Run {
     fn search(
         &self,
         member: &Member,
+        compact: bool,
         note_id: Option<u64>,
         kind: Option<String>,
         query: Option<String>,
@@ -1298,7 +1694,13 @@ impl Run {
                 {
                     continue;
                 }
-                json!(note)
+                if compact {
+                    json!({"note_id":note.note_id, "version":note.version, "revision":note.revision,
+                        "author":note.author, "kind":note.kind, "key":note.key, "owner":note.owner,
+                        "offered":note.offer.is_some(), "bytes":note.body.len()})
+                } else {
+                    json!(note)
+                }
             };
             if notes.len() == limit {
                 next_cursor = Some(note.note_id - 1);
@@ -1349,6 +1751,59 @@ mod tests {
     fn call(run: &mut Run, member: &Member, id: &str, op: &str, args: Value) -> Value {
         run.apply(&member.id, member.generation, id, op, args, 1)
             .unwrap()
+    }
+
+    #[test]
+    fn compact_search_and_claim_routing_follow_the_current_owner() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        call(
+            &mut run,
+            &a,
+            "recruit",
+            "recruit",
+            json!({"handoff":"check docs","claim_key":"docs"}),
+        );
+        let b = run.dispatch(1).unwrap();
+        let notes = call(
+            &mut run,
+            &a,
+            "index",
+            "search",
+            json!({"compact":true,"query":"check"}),
+        );
+        assert_eq!(notes["notes"][0]["owner"], "A2");
+        assert!(notes["notes"][0].get("body").is_none());
+        let sent = call(
+            &mut run,
+            &a,
+            "one",
+            "send",
+            json!({"target":"claim:docs","body":"review"}),
+        );
+        assert_eq!(sent["recipients"], json!(["A2"]));
+        call(
+            &mut run,
+            &b,
+            "offer",
+            "offer",
+            json!({"note_id":1,"expected_version":1,"handoff":"review","target":"A1"}),
+        );
+        call(
+            &mut run,
+            &a,
+            "accept",
+            "accept",
+            json!({"note_id":1,"expected_version":2}),
+        );
+        let sent = call(
+            &mut run,
+            &b,
+            "two",
+            "send",
+            json!({"target":"claim:docs","body":"updated"}),
+        );
+        assert_eq!(sent["recipients"], json!(["A1"]));
     }
 
     #[test]
@@ -1545,6 +2000,105 @@ mod tests {
     }
 
     #[test]
+    fn retire_separates_optional_follow_up_from_unfinished_work() {
+        for (remaining, status) in [
+            ("  ", RunStatus::Succeeded),
+            ("[]", RunStatus::Succeeded),
+            (
+                "No UI work left, but API tests still failing",
+                RunStatus::Partial,
+            ),
+        ] {
+            let mut run = team();
+            let a = run.dispatch(1).unwrap();
+            call(
+                &mut run,
+                &a,
+                "retire",
+                "retire",
+                json!({"outcome":"completed","summary":"UI done","remaining":remaining,
+                    "follow_up":"available for adjustments"}),
+            );
+            run.complete("A1", 1, true, String::new(), 2).unwrap();
+            assert_eq!(run.status, status);
+            assert_eq!(run.reason.is_empty(), status == RunStatus::Succeeded);
+            assert!(
+                run.summary()
+                    .contains("Follow-up: available for adjustments")
+            );
+            assert!(run.summary().contains("not independently verified"));
+        }
+    }
+
+    #[test]
+    fn takeover_requires_fresh_evidence_for_every_reopened_claim() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        call(
+            &mut run,
+            &a,
+            "b",
+            "recruit",
+            json!({"handoff":"check","claim_key":"check"}),
+        );
+        let b = run.dispatch(1).unwrap();
+        call(
+            &mut run,
+            &b,
+            "more",
+            "post",
+            json!({"kind":"claim","key":"fix","body":"fix"}),
+        );
+        call(
+            &mut run,
+            &a,
+            "old",
+            "post",
+            json!({"kind":"result","key":"fix","body":"old","refs":["old.log"]}),
+        );
+        run.complete("A2", 1, false, "truncated".into(), 1).unwrap();
+        call(&mut run, &a, "in", "inbox", json!({}));
+        for id in 1..=2 {
+            call(
+                &mut run,
+                &a,
+                &format!("accept-{id}"),
+                "accept",
+                json!({"note_id":id,"expected_version":2}),
+            );
+        }
+        call(
+            &mut run,
+            &a,
+            "result1",
+            "post",
+            json!({"kind":"result","key":"check","body":"passed","refs":["test.log"]}),
+        );
+        let mut restored: Run = serde_json::from_slice(&serde_json::to_vec(&run).unwrap()).unwrap();
+        call(
+            &mut run,
+            &a,
+            "unsubstantiated",
+            "post",
+            json!({"kind":"result","key":"fix","body":"done","refs":[" "]}),
+        );
+        run.complete("A1", 1, true, "done".into(), 2).unwrap();
+        assert_eq!(run.status, RunStatus::Partial);
+        assert!(run.reason.contains("A2"));
+        call(
+            &mut restored,
+            &a,
+            "result2",
+            "post",
+            json!({"kind":"result","key":"fix","body":"passed","refs":["fix.log"]}),
+        );
+        restored.complete("A1", 1, true, "done".into(), 2).unwrap();
+        assert_eq!(restored.status, RunStatus::Succeeded);
+        assert_eq!(restored.members["A2"].state, MemberState::Failed);
+        assert!(restored.summary().contains("Claim #2 covered by A1"));
+    }
+
+    #[test]
     fn abandoned_work_wakes_a_waiting_peer_and_has_one_winner() {
         let mut run = team();
         let a = run.dispatch(1).unwrap();
@@ -1607,6 +2161,47 @@ mod tests {
                 json!({"note_id":1,"expected_version":4})
             )["owner"],
             "A1"
+        );
+    }
+
+    #[test]
+    fn retry_respects_queued_starts_and_released_work_goes_to_a_sibling() {
+        let mut run = team();
+        run.limits.max_attempts = 3;
+        let lead = run.dispatch(1).unwrap();
+        call(
+            &mut run,
+            &lead,
+            "r1",
+            "recruit",
+            json!({"claim_key":"parser","handoff":"implement"}),
+        );
+        let worker = run.dispatch(1).unwrap();
+        call(&mut run, &lead, "r2", "recruit", json!({"handoff":"test"}));
+        assert!(!run.retry_truncated(&worker.id));
+        let sibling = run.dispatch(1).unwrap();
+        for m in [&lead, &sibling] {
+            call(&mut run, m, "watch", "watch", json!({"prefix":"parser"}));
+        }
+        run.complete(&worker.id, worker.generation, false, "failed".into(), 2)
+            .unwrap();
+        assert!(
+            run.members[&lead.id].mailbox.inbox[0]
+                .body
+                .contains("reopened")
+        );
+        let inbox = &run.members[&sibling.id].mailbox.inbox;
+        assert_eq!(inbox.len(), 1);
+        assert!(inbox[0].body.contains("offered"));
+        assert_eq!(
+            call(
+                &mut run,
+                &sibling,
+                "take",
+                "accept",
+                json!({"note_id":1,"expected_version":2})
+            )["owner"],
+            "A3"
         );
     }
 
@@ -2046,6 +2641,180 @@ mod tests {
         assert_eq!(resumed.id, a.id);
         assert_eq!(resumed.generation, 2);
         assert!(!run.summary().contains("s remaining"));
+    }
+
+    #[test]
+    fn fanout_validates_before_sending_and_deduplicates_recipients() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        for id in ["b", "c"] {
+            call(&mut run, &a, id, "recruit", json!({"handoff":id}));
+        }
+        let b = run.dispatch(1).unwrap();
+        let c = run.dispatch(1).unwrap();
+        for prefix in ["engine", "engine/"] {
+            call(&mut run, &b, prefix, "watch", json!({"prefix":prefix}));
+        }
+        assert!(
+            run.apply(
+                "A1",
+                1,
+                "bad",
+                "send",
+                json!({"target":"A2","cc":["missing"],"body":"no"}),
+                1
+            )
+            .is_err()
+        );
+        assert!(run.members["A2"].mailbox.inbox.is_empty());
+        let topic = json!({"target":"topic:engine/api","body":"review"});
+        let sent = call(&mut run, &a, "topic", "send", topic.clone());
+        assert_eq!(sent["recipients"], json!(["A2"]));
+        assert_eq!(call(&mut run, &a, "topic", "send", topic), sent);
+        let sent = call(
+            &mut run,
+            &a,
+            "cc",
+            "send",
+            json!({"target":"A2","cc":["A2","A3","A3"],"body":"check"}),
+        );
+        assert_eq!(sent["recipients"], json!(["A2", "A3"]));
+        call(
+            &mut run,
+            &a,
+            "all",
+            "send",
+            json!({"target":"team","body":"all"}),
+        );
+        assert_eq!(run.members["A2"].mailbox.inbox.len(), 3);
+        assert_eq!(run.members[&c.id].mailbox.inbox.len(), 2);
+        assert!(!run.members["A1"].mailbox.has_unread());
+        call(
+            &mut run,
+            &a,
+            "report",
+            "post",
+            json!({"kind":"result","key":"report","body":"full report"}),
+        );
+        call(
+            &mut run,
+            &a,
+            "copy",
+            "send",
+            json!({"target":"A2","body":"full report"}),
+        );
+        assert_eq!(
+            run.members["A2"].mailbox.inbox.last().unwrap().body,
+            "See team_board result #1 v1."
+        );
+    }
+
+    #[test]
+    fn unread_preview_is_bounded_and_preserves_the_read_cursor() {
+        let mut member = team().dispatch(1).unwrap();
+        member.deliver("A2", "already read".into(), 2);
+        member.mailbox.read(None).unwrap();
+        for id in 3..=10 {
+            member.deliver("A2", format!("message {id}"), id);
+        }
+        let body = "收到🙂".repeat(200);
+        member.deliver("A3", body.clone(), 11);
+        let preview = member.unread_preview();
+        assert_eq!(preview["after_id"], 2);
+        assert_eq!(preview["omitted"], 1);
+        assert_eq!(preview["messages"][0]["id"], 4);
+        assert_eq!(preview["messages"][7]["from"], "A3");
+        assert_eq!(preview["messages"][7]["truncated"], true);
+        assert!(body.starts_with(preview["messages"][7]["preview"].as_str().unwrap()));
+        assert!(member.mailbox.has_unread());
+        let inbox = member.mailbox.read(Some(2)).unwrap();
+        assert_eq!(inbox["messages"][8]["body"], body);
+        assert!(!member.mailbox.has_unread());
+        assert_eq!(member.unread_preview()["messages"], json!([]));
+        let digest = (1..=30)
+            .map(|i| format!("result #{i} v2 by A3"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        member.deliver("team_board", digest, 12);
+        let preview = member.unread_preview();
+        let tail = preview["messages"][0]["preview"].as_str().unwrap();
+        assert!(tail.starts_with("result #") && tail.ends_with("result #30 v2 by A3"));
+        assert_eq!(preview["messages"][0]["truncated"], true);
+    }
+
+    #[test]
+    fn watches_batch_updates_across_resume_and_blockers_wake_immediately() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        call(&mut run, &a, "b", "recruit", json!({"handoff":"B"}));
+        let b = run.dispatch(1).unwrap();
+        call(&mut run, &a, "watch", "watch", json!({"prefix":"engine/"}));
+        call(
+            &mut run,
+            &a,
+            "wait",
+            "wait",
+            json!({"reason":"audit","timeout_s":300,"seen_signal_seq":0}),
+        );
+        run.complete("A1", 1, true, String::new(), 1).unwrap();
+        let post = json!({"kind":"result","key":"engine/audit","body":"private long evidence"});
+        let receipt = call(&mut run, &b, "p", "post", post.clone());
+        assert_eq!(receipt["notified"], json!(["A1"]));
+        assert_eq!(call(&mut run, &b, "p", "post", post.clone()), receipt);
+        assert_eq!(
+            call(&mut run, &b, "again", "post", post.clone())["deduplicated"],
+            true
+        );
+        assert_eq!(run.notes.len(), 1);
+        call(
+            &mut run,
+            &b,
+            "edit",
+            "edit",
+            json!({"note_id":1,"expected_version":1,"body":"updated evidence"}),
+        );
+        call(
+            &mut run,
+            &b,
+            "other",
+            "post",
+            json!({"kind":"finding","key":"ui/view","body":"unrelated"}),
+        );
+        assert!(run.dispatch(2).is_none());
+        let mut run: Run = serde_json::from_slice(&serde_json::to_vec(&run).unwrap()).unwrap();
+        let a = run.dispatch(3).unwrap();
+        assert_eq!(a.generation, 2);
+        let inbox = call(&mut run, &a, "in", "inbox", json!({}));
+        assert_eq!(inbox["messages"].as_array().unwrap().len(), 1);
+        let digest = inbox["messages"][0]["body"].as_str().unwrap();
+        assert_eq!(digest.lines().count(), 2);
+        assert!(digest.contains("#1 v2") && !digest.contains("evidence"));
+        call(
+            &mut run,
+            &a,
+            "wait",
+            "wait",
+            json!({"reason":"blocked","timeout_s":300,"seen_signal_seq":inbox["signal_seq"]}),
+        );
+        run.complete("A1", 2, true, String::new(), 3).unwrap();
+        call(
+            &mut run,
+            &b,
+            "urgent",
+            "post",
+            json!({"kind":"blocker","key":"engine/build","body":"urgent"}),
+        );
+        let a = run.dispatch(3).unwrap();
+        assert_eq!(a.generation, 3);
+        call(&mut run, &a, "stop", "unwatch", json!({"prefix":"engine/"}));
+        assert_eq!(
+            call(&mut run, &a, "list", "list", json!({}))["watches"],
+            json!([])
+        );
+        assert_eq!(
+            call(&mut run, &b, "next", "post", post)["notified"],
+            json!([])
+        );
     }
 
     #[test]

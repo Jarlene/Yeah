@@ -430,8 +430,11 @@ impl SessionActor {
             for call in &mut tool_calls {
                 inherit |= crate::session::smat::prepare_team_call(&mut call.function);
             }
-            if inherit && let Some(member) = &self.tool_context.team_member {
-                member.snapshot(&self.chat_state_handle.get_conversation().await);
+            if let Some(member) = &self.tool_context.team_member {
+                member.record_tool_calls(tool_calls.iter().map(|call| call.function.name.as_str()));
+                if inherit {
+                    member.snapshot(&self.chat_state_handle.get_conversation().await);
+                }
             }
         }
         let mut deferred_followups: Vec<ConversationItem> = Vec::new();

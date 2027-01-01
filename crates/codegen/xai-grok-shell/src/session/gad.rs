@@ -1,6 +1,7 @@
 //! Goal-aware execution. Only the session driver owns mutable graph state.
 mod context;
 mod isolation;
+pub(super) use isolation::check_command as isolated_check_command;
 pub(crate) mod state;
 #[cfg(test)]
 mod tests;
