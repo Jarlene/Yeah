@@ -4,6 +4,69 @@ use tokio::sync::oneshot;
 use xai_grok_tools::implementations::grok_build::task::types::SubagentEvent;
 
 #[tokio::test]
+async fn smat_desktop_is_scoped_to_shared_activations_and_revoked_on_resume() {
+    let repo = tempfile::tempdir().unwrap();
+    let cwd = dunce::canonicalize(repo.path()).unwrap();
+    git2::Repository::init(&cwd).unwrap();
+    let sessions = tempfile::tempdir().unwrap();
+    let host = Arc::new(Host::new(Limits::default()));
+    let (tx, mut events) = mpsc::unbounded_channel();
+    let input = ToolInput::Desktop(xai_grok_tools::desktop::DesktopInput {
+        argv: vec!["snapshot".into()],
+        stdin: None,
+    });
+    let mut resume = String::new();
+    for (goal, desktop) in [
+        ("start --read-only inspect", false),
+        ("start --isolated inspect", false),
+        ("start inspect", true),
+        ("resume", false),
+    ] {
+        let mut tools = vec![ToolKind::Read, ToolKind::Write, ToolKind::Execute];
+        if goal != "resume" {
+            tools.push(ToolKind::Desktop);
+        }
+        let launch = host.launch(
+            if goal == "resume" { &resume } else { goal },
+            "root".into(),
+            sessions.path().into(),
+            cwd.clone(),
+            ChannelBackend::for_session(tx.clone(), "root"),
+            tools,
+        );
+        let validate = async {
+            let Some(SubagentEvent::ValidateType(check)) = events.recv().await else {
+                panic!("expected type check")
+            };
+            check
+                .respond_to
+                .send(SubagentValidateTypeOutcome::Ok)
+                .unwrap();
+        };
+        let (result, ()) = tokio::time::timeout(Duration::from_secs(15), async {
+            tokio::join!(launch, validate)
+        })
+        .await
+        .unwrap();
+        let (message, mut driver) = result.unwrap();
+        assert_eq!(message.contains("computer_use"), desktop);
+        let member = driver.data.run.dispatch(1).unwrap();
+        let (sender, _) = mpsc::channel(1);
+        let (request, _) = driver.prepare(&member, sender).await.unwrap();
+        let activation = host.activation(&request.id).unwrap();
+        assert_eq!(activation.allows(&input), desktop);
+        assert_eq!(request.prompt.contains("resource/desktop"), desktop);
+        if desktop {
+            resume = format!("resume {}", driver.data.run.run_id);
+            let failure = SubagentResult::failed(&request.id, &request.id, "429: 余额不足");
+            driver.finished(request.id, Ok(failure)).await.unwrap();
+        }
+        drop(driver);
+        assert!(!activation.allows(&input));
+    }
+}
+
+#[tokio::test]
 async fn preflight_and_provider_interrupt_do_not_lose_progress() {
     let dir = tempfile::tempdir().unwrap();
     let host = Arc::new(Host::new(Limits::default()));
@@ -193,9 +256,11 @@ async fn stale_checkpoint_requires_terminal_receipts_and_retains_workspace_bound
             .await
     };
     let lock = lock_run(&path).unwrap();
+    let duplicate = lock.0.try_clone().unwrap();
     assert!(saved("status").await.is_err());
     drop(lock);
     assert!(saved("status").await.unwrap().contains("Interrupted"));
+    drop(duplicate);
     assert!(saved("reconcile").await.is_err());
     let meta = cwd.join("subagents").join(&a.session_id);
     std::fs::create_dir_all(&meta).unwrap();
@@ -296,6 +361,14 @@ fn settings_and_workspace_boundaries() {
         "a/../../outside",
         ".git/config",
         ".env",
+        "a/.NPMRC",
+        ".env.example",
+        "a/id_ed25519",
+        ".netrc",
+        "sub/id_rsa",
+        "a/secret.pem",
+        "secret.KEY",
+        ".omx/state.json",
         "~/.ssh",
     ] {
         assert!(!contained(root, Path::new(bad)));

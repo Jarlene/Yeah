@@ -223,6 +223,7 @@ impl Activation {
             ToolInput::SearchReplace(p) => (ToolKind::Edit, p.file_path.as_str()),
             ToolInput::Write(p) => (ToolKind::Write, p.file_path.as_str()),
             ToolInput::Bash(_) => return self.client.allowed.contains(&ToolKind::Execute),
+            ToolInput::Desktop(_) => return self.client.allowed.contains(&ToolKind::Desktop),
             _ => return false,
         };
         self.client.allowed.contains(&kind) && contained(&self.root, Path::new(path))
@@ -313,11 +314,7 @@ pub(super) fn contained(root: &Path, path: &Path) -> bool {
         let Component::Normal(name) = part else {
             return false;
         };
-        let lower = name.to_string_lossy().to_ascii_lowercase();
-        if lower.starts_with('~')
-            || matches!(lower.as_str(), ".git" | ".grok" | ".ssh" | ".aws" | ".env")
-            || lower.starts_with(".env.")
-        {
+        if !integration::allowed(Path::new(name)) {
             return false;
         }
         current.push(name);
@@ -401,12 +398,15 @@ impl Checkpoint {
             SubagentCapabilityMode::ReadOnly => "read only · no file writes or terminal",
             SubagentCapabilityMode::ReadWrite => "shared workspace · file writes",
             SubagentCapabilityMode::Execute => "shared workspace · terminal",
+            SubagentCapabilityMode::All if self.allowed().contains(&ToolKind::Desktop) => {
+                "shared workspace · file writes + terminal + computer_use"
+            }
             SubagentCapabilityMode::All => "shared workspace · file writes + terminal",
         }
     }
 }
 
-fn can_write(tools: &[ToolKind]) -> bool {
+pub(super) fn can_write(tools: &[ToolKind]) -> bool {
     tools.contains(&ToolKind::Write) || tools.contains(&ToolKind::Edit)
 }
 
@@ -428,6 +428,22 @@ fn quota_block(detail: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn root_tools(
+    bridge: &xai_grok_tools::bridge::ToolBridge,
+    plan_mode: bool,
+) -> Vec<ToolKind> {
+    let mut tools = local_root_tools(bridge, plan_mode);
+    if !plan_mode
+        && can_write(&tools)
+        && tools.contains(&ToolKind::Execute)
+        && let Some(name) = bridge.tool_for_registry_id(xai_grok_tools::desktop::TOOL_NAME)
+        && bridge.tool_kind(&name) == Some(ToolKind::Desktop)
+    {
+        tools.push(ToolKind::Desktop);
+    }
+    tools
+}
+
+pub(crate) fn local_root_tools(
     bridge: &xai_grok_tools::bridge::ToolBridge,
     plan_mode: bool,
 ) -> Vec<ToolKind> {
@@ -459,7 +475,25 @@ fn saved_path(root: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-fn lock_run(path: &Path) -> Result<File, String> {
+pub(super) struct RunLock(File);
+
+impl RunLock {
+    pub(super) fn acquire(file: File, mode: &str) -> Result<Self, String> {
+        file.try_lock()
+            .map_err(|e| format!("Cannot lock {mode} run: {e}"))?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for RunLock {
+    fn drop(&mut self) {
+        // A concurrent process launch can briefly retain a duplicate descriptor.
+        // Release ownership here instead of waiting for the last descriptor to close.
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock_run(path: &Path) -> Result<RunLock, String> {
     let file = path.join("run.lock");
     if let Ok(meta) = file.symlink_metadata()
         && !meta.is_file()
@@ -472,9 +506,7 @@ fn lock_run(path: &Path) -> Result<File, String> {
         .truncate(false)
         .open(file)
         .map_err(|e| e.to_string())?;
-    lock.try_lock()
-        .map_err(|e| format!("Cannot lock SMAT run: {e}"))?;
-    Ok(lock)
+    RunLock::acquire(lock, "SMAT")
 }
 
 impl Host {
@@ -608,7 +640,8 @@ impl Host {
                 let (mut report, preview) = Integration::deliver(&path, &cwd, apply).await?;
                 if let Some(copy) = preview {
                     if let Some((command, ctx)) = check {
-                        let command = super::gad::isolated_check_command(copy.path(), command)?;
+                        let (command, _cache) =
+                            super::gad::prepare_isolated_check(copy.path(), command)?;
                         let result = ctx
                             .terminal
                             .run(crate::terminal::TerminalRunRequest {
@@ -711,7 +744,7 @@ impl Host {
                     (false, goal.trim())
                 }
                 Some(("--isolated", goal)) => {
-                    tools.retain(|kind| *kind != ToolKind::Execute);
+                    tools.retain(|kind| !matches!(kind, ToolKind::Execute | ToolKind::Desktop));
                     (true, goal.trim())
                 }
                 _ => (false, goal),
@@ -781,7 +814,8 @@ impl Host {
                 }
                 tools.retain(|kind| {
                     saved.allowed().contains(kind)
-                        && (!saved.isolated || *kind != ToolKind::Execute)
+                        && (!saved.isolated
+                            || !matches!(kind, ToolKind::Execute | ToolKind::Desktop))
                 });
                 if saved.isolated && !can_write(&tools) {
                     return Err("Isolated writes unavailable in this session".into());
@@ -850,7 +884,7 @@ pub(crate) struct Driver {
     data: Checkpoint,
     backend: Arc<ChannelBackend>,
     integration: Option<Integration>,
-    _lock: File,
+    _lock: RunLock,
 }
 
 // Keep the response future alive for the entire physical attempt. Team calls
@@ -970,6 +1004,8 @@ impl Driver {
                 "Edit only this private copy. The host integrates changes on exit. A transfer does not copy private changes. Hand off reproducible steps and identify unmerged work."
             } else if capability == SubagentCapabilityMode::ReadOnly {
                 "Read only. Deliver findings and report missing capabilities. Do not recruit implementers or transmit code in chunks."
+            } else if self.data.allowed().contains(&ToolKind::Desktop) {
+                "Shared workspace and desktop. Coordinate file ownership before editing and preserve other changes. For GUI work use computer_use when available. Claim resource/desktop on team_board before operating the shared desktop, verify changes with a fresh snapshot, then release the claim."
             } else {
                 "Shared workspace. Use available file and terminal tools directly. Coordinate file ownership before editing and preserve other changes."
             },
