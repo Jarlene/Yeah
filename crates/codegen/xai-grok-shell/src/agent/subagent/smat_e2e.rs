@@ -26,6 +26,9 @@ async fn exercise_child(read_only: bool) {
         .run_until(async {
             let temp = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(temp.path()).unwrap();
+            let skill = root.join(".grok/skills/interface-check/SKILL.md");
+            std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+            std::fs::write(&skill, "---\nname: interface-check\n---\nCompare argument order.").unwrap();
             let parent_agent = crate::session::agent_rebuild::test_rebuild_spec_default()
                 .build_agent(
                     xai_grok_agent::config::AgentDefinition::general_purpose(),
@@ -68,11 +71,15 @@ async fn exercise_child(read_only: bool) {
                     ("claim", "team_board", r#"{"kind":"claim","key":"interface","body":"Verify the interface"}"#),
                     ("recruit", "team_member", r#"{"handoff":"Check the interface","body":"Verify the signature","context":"fresh"}"#),
                     ("roster", "team_member", r#"{"op":"list"}"#),
+                    ("watch", "team_board", r#"{"op":"watch","prefix":"api/"}"#),
                     ("offer", "team_board", r#"{"op":"offer","note_id":1,"expected_version":1,"target":"A2","handoff":"verify-interface-signature"}"#),
                     ("question", "team_member", r#"{"op":"send","target":"A2","body":"interface-question"}"#),
                     ("wait", "team_member", r#"{"op":"wait","reason":"await answer","seen_signal_seq":0,"timeout_s":300}"#),
                     ("receive", "team_member", r#"{"op":"inbox"}"#),
                     ("accept", "team_board", r#"{"op":"accept","note_id":1,"expected_version":2}"#),
+                    ("catalog", "team_member", r#"{"op":"list_skills"}"#),
+                    ("load", "team_member", r#"{"op":"load_skill","name":"interface-check"}"#),
+                    ("evidence", "team_board", r#"{"op":"post","kind":"result","key":"api/signature","body":"verified signature"}"#),
                     // Real providers sometimes omit op for an unambiguous target/body pair.
                     ("reply", "team_member", r#"{"target":"A1","body":"interface-answer"}"#),
                     ("exit", "team_member", r#"{"op":"retire","outcome":"completed","summary":"replied"}"#),
@@ -94,15 +101,20 @@ async fn exercise_child(read_only: bool) {
                 let mut events = responses_api_reasoning_then_tool_call_events(
                     "Record the result", call_id, name, args, "test-model",
                 );
-                if call_id == "question" {
-                    // Only the premature wait should fail in this mixed batch.
+                if matches!(call_id, "question" | "answer") {
                     let completed = events.iter_mut().find(|e| e.data.contains("response.completed")).unwrap();
                     let mut data: serde_json::Value = serde_json::from_str(&completed.data).unwrap();
                     let output = data["response"]["output"].as_array_mut().unwrap();
-                    for (id, tool, arguments) in [
-                        ("inspect", "team_board", r#"{"op":"search"}"#),
-                        ("early-wait", "team_member", r#"{"op":"wait","reason":"await answer","seen_signal_seq":0,"timeout_s":300}"#),
-                    ] {
+                    let siblings: &[_] = if call_id == "answer" {
+                        // The preview lets A1 fetch the note alongside inbox on the first resumed turn.
+                        &[("lookup", "team_board", r#"{"op":"search","note_id":2}"#)]
+                    } else {
+                        &[
+                            ("inspect", "team_board", r#"{"op":"search"}"#),
+                            ("early-wait", "team_member", r#"{"op":"wait","reason":"await answer","seen_signal_seq":0,"timeout_s":300}"#),
+                        ]
+                    };
+                    for (id, tool, arguments) in siblings {
                         output.push(serde_json::json!({"type":"function_call", "call_id":id, "name":tool, "arguments":arguments}));
                     }
                     completed.data = data.to_string();
@@ -130,6 +142,13 @@ async fn exercise_child(read_only: bool) {
                 ctx.yolo_mode = true;
                 ctx.parent_session_id = parent.clone();
                 ctx.parent_cwd = root.clone();
+                ctx.parent_skills = Some(vec![xai_grok_tools::implementations::skills::types::SkillInfo {
+                    name: "interface-check".into(),
+                    description: "Verify a signature".into(),
+                    path: skill.to_string_lossy().into_owned(),
+                    allowed_tools: Some(vec!["Bash".into()]),
+                    ..Default::default()
+                }]);
                 ctx.parent_cmd_tx = Some(parent_cmd_tx.clone());
                 ctx
             });
@@ -244,6 +263,22 @@ async fn exercise_child(read_only: bool) {
                         .unwrap_or_else(|| panic!("missing tool result for {id}"))
                 };
                 assert!(output_for("receive").contains("verify-interface-signature"));
+                assert!(output_for("catalog").contains("Verify a signature"));
+                assert!(!output_for("catalog").contains("Compare argument order."));
+                assert!(output_for("load").contains("Compare argument order."));
+                assert!(summary.contains("Recently loaded skills: interface-check"), "{summary}");
+                assert!(!summary.contains("Compare argument order."));
+                assert!(turns.iter().all(|turn| !turn["tools"].to_string().contains("run_terminal_command")));
+                assert!(output_for("evidence").contains(r#""notified":["A1"]"#));
+                assert!(output_for("answer").contains("result #2 v1 by A2"));
+                assert!(!output_for("answer").contains("verified signature"));
+                assert!(output_for("lookup").contains("verified signature"));
+                let previews: Vec<_> = turns.iter().map(|body|body["input"].to_string())
+                    .filter(|input| input.contains("SMAT unread preview")).collect();
+                assert_eq!(previews.len(), 2);
+                assert!(previews[0].contains("interface-question"));
+                assert!(previews[1].contains("interface-answer") && previews[1].contains("result #2 v1 by A2"));
+                assert!(!previews[1].contains("verified signature"));
                 let receipt = output_for("accept");
                 assert!(receipt.contains(r#""owner":"A2""#) && receipt.contains(r#""version":3"#), "{receipt}");
                 for marker in ["can_send", "interface-question", "interface-answer", "next_cursor", "Retry wait or retire alone"] {

@@ -784,11 +784,10 @@ impl AgentBuilder {
             )
         );
         let desktop_tool = ToolConfig::from(&xai_grok_tools::desktop::DesktopTool);
-        let desktop_allowed = self.prompt_audience == PromptAudience::Primary
-            && self.terminal_backend.runs_on_host()
+        let desktop_allowed = self.terminal_backend.runs_on_host()
             && (definition.tools.is_empty()
                 || tool_id_matches(&definition.tools, &desktop_tool.id));
-        if !desktop_allowed {
+        if self.prompt_audience != PromptAudience::Primary || !desktop_allowed {
             tool_config.tools.retain(|tool| tool.id != desktop_tool.id);
         } else if xai_grok_tools::desktop::available()
             && definition.supports_local_computer_use()
@@ -797,7 +796,7 @@ impl AgentBuilder {
                 .iter()
                 .any(|tool| tool.id == desktop_tool.id)
         {
-            tool_config.tools.push(desktop_tool);
+            tool_config.tools.push(desktop_tool.clone());
         }
         if self.prompt_audience == PromptAudience::Primary
             && is_parent_grok_build
@@ -1039,6 +1038,14 @@ impl AgentBuilder {
                 tool_bridge_builder.register::<smat::TeamMemberTool>();
                 tool_bridge_builder.register::<smat::TeamBoardTool>();
                 smat::install_team_tools(&mut tool_config, &allowed);
+                // Only SMAT can inherit the local parent's desktop. The capability
+                // ceiling above and the agent/session filters below still apply.
+                if desktop_allowed
+                    && allowed.contains(&ToolKind::Desktop)
+                    && xai_grok_tools::desktop::available()
+                {
+                    tool_config.tools.push(desktop_tool);
+                }
             }
             // Team members have no background task handles. Keep commands tied to this activation.
             let foreground = ["enabled_background", "auto_background_on_timeout"]
@@ -1580,6 +1587,55 @@ mod tests {
         assert_eq!(desktop_count(builder.clone(), minimal_profile).await, 1);
 
         let default_definition = AgentDefinition::grok_build_plan();
+        let primary = builder
+            .clone()
+            .from_definition(default_definition.clone())
+            .build()
+            .await
+            .unwrap();
+        let bridge = primary.tool_bridge();
+        let desktop_name = bridge.tool_for_registry_id(TOOL_NAME).unwrap();
+        assert_eq!(bridge.tool_kind(&desktop_name), Some(ToolKind::Desktop));
+        let child = builder
+            .clone()
+            .with_prompt_audience(PromptAudience::Subagent);
+        let smat = child
+            .clone()
+            .with_smat_tools(Some(vec![ToolKind::Read, ToolKind::Desktop]));
+        use xai_tool_types::SubagentCapabilityMode;
+        let mut member = AgentDefinition::general_purpose();
+        member.capability_mode = Some(SubagentCapabilityMode::All);
+        assert_eq!(desktop_count(smat.clone(), member.clone()).await, 1);
+        assert_eq!(
+            desktop_count(
+                child.clone().with_smat_tools(Some(vec![ToolKind::Read])),
+                member.clone()
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            desktop_count(
+                child.with_gad_tools(Some(vec![ToolKind::Read, ToolKind::Desktop])),
+                member.clone()
+            )
+            .await,
+            0
+        );
+        for mode in [
+            SubagentCapabilityMode::ReadOnly,
+            SubagentCapabilityMode::ReadWrite,
+            SubagentCapabilityMode::Execute,
+        ] {
+            let mut limited = member.clone();
+            limited.capability_mode = Some(mode);
+            assert_eq!(desktop_count(smat.clone(), limited).await, 0);
+        }
+        let mut denied_member = member.clone();
+        denied_member.session_tools_denylist = Some(vec![TOOL_NAME.into()]);
+        assert_eq!(desktop_count(smat.clone(), denied_member).await, 0);
+        member.tools = vec!["read_file".into(), "unknown_tool".into()];
+        assert_eq!(desktop_count(smat, member).await, 0);
         let mut hashline_profile =
             AgentDefinition::from_json(&default_definition.to_json_value()).unwrap();
         hashline_profile.override_file_tools(

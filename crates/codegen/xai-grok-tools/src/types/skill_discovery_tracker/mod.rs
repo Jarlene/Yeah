@@ -609,6 +609,14 @@ impl SkillManager {
         dedupe_by_canonical_path_and_name(&self.discovered_skills, &self.startup_skills)
     }
 
+    /// Use the same active, deduplicated registry as announcements, including
+    /// path-gated skills only after their activation.
+    pub(crate) fn model_skills(&self) -> impl Iterator<Item = SkillInfo> {
+        self.slash_skills()
+            .into_iter()
+            .filter(|s| s.enabled && !s.disable_model_invocation && is_listable(s))
+    }
+
     /// Set the full-discovery snapshot (see `discovery_snapshot_names`).
     /// Write-once by design: the only caller is `ToolRegistryBuilder::finalize`.
     pub(crate) fn set_discovery_snapshot_names(&mut self, names: Vec<String>) {

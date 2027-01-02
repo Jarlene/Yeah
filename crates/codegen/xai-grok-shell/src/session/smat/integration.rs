@@ -325,6 +325,94 @@ impl Integration {
         .await
     }
 
+    /// The host holds the run lock and checks the user's write permissions.
+    /// A preview may have been edited or tested. Never copy it into the worktree.
+    pub(crate) async fn deliver(
+        root: &Path,
+        repo: &Path,
+        apply: bool,
+    ) -> Result<(String, Option<tempfile::TempDir>), String> {
+        let this = Self::open(root, repo, true).await?;
+        blocking(move || {
+            let (store, manifest) = this.load()?;
+            let base = store.find_tree(Oid::from_str(&manifest.baseline)?)?;
+            let tip = store.find_tree(Oid::from_str(&manifest.current)?)?;
+            let patch = this.root.join("candidate.patch");
+            let bytes = checked_patch(&store, &base, &tip, Some(&this.repo), &[])?;
+            ensure!(
+                !bytes.is_empty() && read_bounded_nofollow(&patch, bytes.len() as u64)? == bytes,
+                "candidate.patch does not match the integrated tree"
+            );
+            let diff = Diff::from_buffer(&bytes)?;
+            let mut added = Vec::new();
+            let mut files = Vec::new();
+            for delta in diff.deltas() {
+                let file = delta.new_file();
+                let path = file.path().context("missing candidate path")?;
+                ensure!(allowed(path), "unsafe delivery path");
+                if delta.status() == git2::Delta::Added {
+                    added.push(path.to_owned());
+                }
+                files.push(format!("{:?} {path:?}", delta.status()));
+            }
+            let mut report = format!(
+                "SMAT {} → {} · {}\n{}",
+                base.id(),
+                tip.id(),
+                patch.display(),
+                files.join("\n")
+            );
+            // checked_patch replays the diff against the private baseline. Check
+            // that the resulting tree also survives an actual filesystem round trip.
+            let preview = tempfile::Builder::new()
+                .prefix("verify-")
+                .tempdir_in(&this.root)?;
+            materialize(&store, &manifest.current, preview.path())?;
+            ensure!(
+                capture_tree(&store, preview.path(), "SMAT")? == tip.id(),
+                "candidate files differ from the integrated tree"
+            );
+            if !apply {
+                report.push_str("\nVerified candidate · working tree unchanged");
+                return Ok((report, Some(preview)));
+            }
+
+            // Save recovery data before the first user file can change. The
+            // baseline includes any uncommitted edits present at launch.
+            let reverse = this.root.join("reverse.patch");
+            write_bytes_atomic(&reverse, &checked_patch(&store, &tip, &base, None, &[])?)?;
+            this.check_baseline(&store, &manifest)?;
+            let source = Repository::open(&this.repo)?;
+            let target = git2::ApplyLocation::WorkDir;
+            source.apply(&diff, target, Some(git2::ApplyOptions::new().check(true)))?;
+            // The Git index and apply check do not cover untracked additions
+            // that appeared while materializing the test copy.
+            for path in &added {
+                check_addition(&this.repo, path)?;
+            }
+            let recover = || {
+                format!(
+                    "Inspect the worktree for partial changes before using {}",
+                    reverse.display()
+                )
+            };
+            source.apply(&diff, target, None).with_context(recover)?;
+            let (_, applied, _) =
+                snapshot_repo(&store, &this.repo, &added).with_context(recover)?;
+            ensure!(
+                applied == manifest.current,
+                "Applied files differ. {}",
+                recover()
+            );
+            report.push_str(&format!(
+                "\nApplied and checked · Git index unchanged · reverse patch: {}",
+                reverse.display()
+            ));
+            Ok((report, None))
+        })
+        .await
+    }
+
     fn export(&self, store: &Repository, manifest: &Manifest, tree: &str) -> Result<PathBuf> {
         let base = store.find_tree(Oid::from_str(&manifest.baseline)?)?;
         let current = store.find_tree(Oid::from_str(tree)?)?;
@@ -556,23 +644,7 @@ fn checked_patch(
             continue;
         };
         let relative = delta.new_file().path().context("missing candidate path")?;
-        let target = source.join(relative);
-        for parent in target.ancestors().skip(1).take_while(|p| *p != source) {
-            match fs::symlink_metadata(parent) {
-                Ok(m) => ensure!(
-                    m.is_dir(),
-                    "unsafe candidate ancestor: {}",
-                    parent.display()
-                ),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-                Err(err) => return Err(err.into()),
-            }
-        }
-        ensure!(
-            matches!(fs::symlink_metadata(&target), Err(err) if err.kind() == std::io::ErrorKind::NotFound),
-            "candidate collides with an existing path: {}",
-            relative.display()
-        );
+        check_addition(source, relative)?;
     }
     let mut patch = Vec::new();
     diff.print(DiffFormat::Patch, |_, _, line| {
@@ -589,6 +661,27 @@ fn checked_patch(
         "SMAT patch failed its round trip"
     );
     Ok(patch)
+}
+
+fn check_addition(source: &Path, relative: &Path) -> Result<()> {
+    let target = source.join(relative);
+    for parent in target.ancestors().skip(1).take_while(|p| *p != source) {
+        match fs::symlink_metadata(parent) {
+            Ok(m) => ensure!(
+                m.is_dir(),
+                "unsafe candidate ancestor: {}",
+                parent.display()
+            ),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    ensure!(
+        matches!(fs::symlink_metadata(&target), Err(err) if err.kind() == std::io::ErrorKind::NotFound),
+        "candidate collides with an existing path: {}",
+        relative.display()
+    );
+    Ok(())
 }
 
 #[cfg(test)]
@@ -816,6 +909,86 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn smat_delivery_checks_candidate_and_preserves_the_index_and_local_edits() {
+        let repo = working_repo();
+        let run = tempfile::tempdir().unwrap();
+        let host = Integration::open(run.path(), repo.path(), false)
+            .await
+            .unwrap();
+        let workspace = host.workspace("A").await.unwrap();
+        fs::write(workspace.join("code"), "user edit\nnew line\n").unwrap();
+        fs::create_dir(workspace.join("src")).unwrap();
+        fs::write(workspace.join("src/new"), "added\n").unwrap();
+        host.integrate("A").await.unwrap();
+        let patch = host.finish().await.unwrap();
+        let deliver = |apply| Integration::deliver(run.path(), repo.path(), apply);
+        let (report, preview) = deliver(false).await.unwrap();
+        assert!(report.contains("src/new") && report.contains("working tree unchanged"));
+        let preview = preview.unwrap();
+        let copy = preview.path();
+        assert_eq!(fs::read_to_string(copy.join("src/new")).unwrap(), "added\n");
+        fs::write(copy.join("src/new"), "mutated preview").unwrap();
+        assert!(!repo.path().join("src/new").exists());
+        let code = repo.path().join("code");
+        assert_eq!(fs::read_to_string(&code).unwrap(), "user edit\n");
+        let original = fs::read(&patch).unwrap();
+        fs::write(&patch, "tampered").unwrap();
+        assert!(deliver(true).await.is_err());
+        fs::write(&patch, original).unwrap();
+        fs::write(&code, "local change\n").unwrap();
+        assert!(deliver(true).await.unwrap_err().contains("changed"));
+        assert_eq!(fs::read_to_string(&code).unwrap(), "local change\n");
+        fs::write(&code, "user edit\n").unwrap();
+        let git = Repository::open(repo.path()).unwrap();
+        let index = git.index().unwrap().write_tree().unwrap();
+        assert!(deliver(true).await.unwrap().0.contains("Applied"));
+        assert_eq!(git.index().unwrap().write_tree().unwrap(), index);
+        assert_eq!(fs::read_to_string(&code).unwrap(), "user edit\nnew line\n");
+        assert_eq!(
+            fs::read_to_string(repo.path().join("src/new")).unwrap(),
+            "added\n"
+        );
+        assert!(deliver(true).await.is_err());
+        let reverse = fs::read(host.root.join("reverse.patch")).unwrap();
+        git.apply(
+            &Diff::from_buffer(&reverse).unwrap(),
+            git2::ApplyLocation::WorkDir,
+            None,
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&code).unwrap(), "user edit\n");
+        assert!(!repo.path().join("src/new").exists());
+    }
+
+    #[tokio::test]
+    async fn smat_delivery_rechecks_untracked_additions_at_apply_time() {
+        let repo = tempfile::tempdir().unwrap();
+        Repository::init(repo.path()).unwrap();
+        let run = tempfile::tempdir().unwrap();
+        let host = Integration::open(run.path(), repo.path(), false)
+            .await
+            .unwrap();
+        let workspace = host.workspace("A").await.unwrap();
+        fs::write(workspace.join("code"), "candidate").unwrap();
+        host.integrate("A").await.unwrap();
+        host.finish().await.unwrap();
+        let code = repo.path().join("code");
+        fs::write(&code, "untracked").unwrap();
+        assert!(
+            Integration::deliver(run.path(), repo.path(), true)
+                .await
+                .unwrap_err()
+                .contains("collides")
+        );
+        assert_eq!(fs::read_to_string(&code).unwrap(), "untracked");
+        fs::remove_file(&code).unwrap();
+        Integration::deliver(run.path(), repo.path(), true)
+            .await
+            .unwrap();
+        assert_eq!(fs::read_to_string(code).unwrap(), "candidate");
     }
 
     #[tokio::test]
