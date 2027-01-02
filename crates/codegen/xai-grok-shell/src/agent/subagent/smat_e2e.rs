@@ -26,6 +26,9 @@ async fn exercise_child(read_only: bool) {
         .run_until(async {
             let temp = tempfile::tempdir().unwrap();
             let root = dunce::canonicalize(temp.path()).unwrap();
+            let skill = root.join(".grok/skills/interface-check/SKILL.md");
+            std::fs::create_dir_all(skill.parent().unwrap()).unwrap();
+            std::fs::write(&skill, "---\nname: interface-check\n---\nCompare argument order.").unwrap();
             let parent_agent = crate::session::agent_rebuild::test_rebuild_spec_default()
                 .build_agent(
                     xai_grok_agent::config::AgentDefinition::general_purpose(),
@@ -74,6 +77,8 @@ async fn exercise_child(read_only: bool) {
                     ("wait", "team_member", r#"{"op":"wait","reason":"await answer","seen_signal_seq":0,"timeout_s":300}"#),
                     ("receive", "team_member", r#"{"op":"inbox"}"#),
                     ("accept", "team_board", r#"{"op":"accept","note_id":1,"expected_version":2}"#),
+                    ("catalog", "team_member", r#"{"op":"list_skills"}"#),
+                    ("load", "team_member", r#"{"op":"load_skill","name":"interface-check"}"#),
                     ("evidence", "team_board", r#"{"op":"post","kind":"result","key":"api/signature","body":"verified signature"}"#),
                     // Real providers sometimes omit op for an unambiguous target/body pair.
                     ("reply", "team_member", r#"{"target":"A1","body":"interface-answer"}"#),
@@ -137,6 +142,13 @@ async fn exercise_child(read_only: bool) {
                 ctx.yolo_mode = true;
                 ctx.parent_session_id = parent.clone();
                 ctx.parent_cwd = root.clone();
+                ctx.parent_skills = Some(vec![xai_grok_tools::implementations::skills::types::SkillInfo {
+                    name: "interface-check".into(),
+                    description: "Verify a signature".into(),
+                    path: skill.to_string_lossy().into_owned(),
+                    allowed_tools: Some(vec!["Bash".into()]),
+                    ..Default::default()
+                }]);
                 ctx.parent_cmd_tx = Some(parent_cmd_tx.clone());
                 ctx
             });
@@ -251,6 +263,12 @@ async fn exercise_child(read_only: bool) {
                         .unwrap_or_else(|| panic!("missing tool result for {id}"))
                 };
                 assert!(output_for("receive").contains("verify-interface-signature"));
+                assert!(output_for("catalog").contains("Verify a signature"));
+                assert!(!output_for("catalog").contains("Compare argument order."));
+                assert!(output_for("load").contains("Compare argument order."));
+                assert!(summary.contains("Recently loaded skills: interface-check"), "{summary}");
+                assert!(!summary.contains("Compare argument order."));
+                assert!(turns.iter().all(|turn| !turn["tools"].to_string().contains("run_terminal_command")));
                 assert!(output_for("evidence").contains(r#""notified":["A1"]"#));
                 assert!(output_for("answer").contains("result #2 v1 by A2"));
                 assert!(!output_for("answer").contains("verified signature"));

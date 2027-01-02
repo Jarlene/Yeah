@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
+use xai_grok_tools::implementations::grok_build::smat::valid_skill_name;
 
 const MAX_WAIT_SECONDS: u64 = 7 * 24 * 3600;
 
@@ -177,6 +178,9 @@ pub(crate) struct Member {
     pub(crate) mailbox: Mailbox,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     watches: BTreeSet<String>,
+    /// Recent host-confirmed loads, independent of task completion and verification.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) loaded_skills: Vec<String>,
     pub(crate) summary: String,
     pub(crate) outcome: String,
     pub(crate) refs: Vec<String>,
@@ -257,6 +261,7 @@ impl Member {
             state: MemberState::Queued,
             mailbox: Mailbox::default(),
             watches: BTreeSet::new(),
+            loaded_skills: Vec::new(),
             summary: String::new(),
             outcome: String::new(),
             refs: Vec::new(),
@@ -852,6 +857,12 @@ impl Run {
         }
         for m in self.members.values() {
             report.push_str(&format!("\n{} {:?} {}", m.id, m.state, m.summary));
+            if !m.loaded_skills.is_empty() {
+                report.push_str(&format!(
+                    "\n  Recently loaded skills: {}",
+                    m.loaded_skills.join(", ")
+                ));
+            }
             let mut senders = BTreeMap::new();
             for message in &m.mailbox.inbox {
                 let (read, total) = senders.entry(&message.from).or_insert((0usize, 0usize));
@@ -979,6 +990,11 @@ fn notify_offer(members: &mut BTreeMap<String, Member>, note: &Note, from: &str)
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Operation {
     List {},
+    ListSkills {},
+    LoadSkill {
+        name: String,
+        reference: Option<u32>,
+    },
     Send {
         target: String,
         body: String,
@@ -1163,6 +1179,30 @@ impl Run {
         }
         let revision = self.revision + 1;
         let mut result = match action {
+            // The host resolves skills and adds their content only to the live response.
+            Operation::ListSkills {} => return Ok(json!({})),
+            Operation::LoadSkill { name, reference } => {
+                if !valid_skill_name(&name) {
+                    return Err("invalid skill name".into());
+                }
+                if let Some(index) = reference {
+                    if !member.loaded_skills.contains(&name) {
+                        return Err("load the skill before requesting a reference".into());
+                    }
+                    return Ok(json!({"name":name,"reference":index}));
+                }
+                let history = &mut self
+                    .members
+                    .get_mut(member_id)
+                    .ok_or("forbidden")?
+                    .loaded_skills;
+                history.retain(|previous| previous != &name);
+                if history.len() >= 8 {
+                    history.remove(0);
+                }
+                history.push(name.clone());
+                json!({"name":name,"status":"loaded"})
+            }
             Operation::List {} => {
                 let mut claims: BTreeMap<&str, Vec<u64>> = BTreeMap::new();
                 let mut offers = Vec::new();
@@ -1188,6 +1228,7 @@ impl Run {
                         json!({
                             "member_id":m.id, "state":m.state, "recruited_by":m.recruited_by,
                             "unread":m.mailbox.has_unread(), "tokens":m.tokens,
+                            "loaded_skills":m.loaded_skills,
                             "claims":claims.remove(m.id.as_str()).unwrap_or_default(),
                             "can_send":m.id != member_id && m.state.accepts_messages()
                         })
@@ -1751,6 +1792,86 @@ mod tests {
     fn call(run: &mut Run, member: &Member, id: &str, op: &str, args: Value) -> Value {
         run.apply(&member.id, member.generation, id, op, args, 1)
             .unwrap()
+    }
+
+    #[test]
+    fn skill_listing_is_read_only_and_load_receipts_only_store_metadata() {
+        let mut run = team();
+        let member = run.dispatch(1).unwrap();
+        let old = serde_json::to_value(&run).unwrap();
+        assert!(old["members"]["A1"].get("loaded_skills").is_none());
+        run = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(
+            call(&mut run, &member, "list", "list_skills", json!({})),
+            json!({})
+        );
+        for bad in [
+            json!({"name":" "}),
+            json!({"name":"a\nb"}),
+            json!({"name":"qa","path":"x"}),
+        ] {
+            assert!(run.apply("A1", 1, "bad", "load_skill", bad, 1).is_err());
+        }
+        assert_eq!(serde_json::to_value(&run).unwrap(), old);
+
+        let load = json!({"name":"qa"});
+        let doc = json!({"name":"qa","reference":0});
+        assert!(
+            run.apply("A1", 1, "doc", "load_skill", doc.clone(), 1)
+                .is_err()
+        );
+        let result = call(&mut run, &member, "load", "load_skill", load.clone());
+        assert_eq!(result, json!({"name":"qa","status":"loaded"}));
+        let revision = run.revision;
+        assert_eq!(
+            call(&mut run, &member, "doc", "load_skill", doc.clone()),
+            doc
+        );
+        assert_eq!(call(&mut run, &member, "load", "load_skill", load), result);
+        assert_eq!(run.revision, revision);
+        assert_eq!(run.receipts["A1:1:load"].result, result);
+        assert_eq!(
+            run.apply("A1", 1, "load", "load_skill", json!({"name":"other"}), 1),
+            Err("idempotency_conflict".into())
+        );
+        assert!(run.summary().contains("Recently loaded skills: qa"));
+        assert_eq!(
+            call(&mut run, &member, "peers", "list", json!({}))["members"][0]["loaded_skills"],
+            json!(["qa"])
+        );
+    }
+
+    #[test]
+    fn skill_history_is_bounded_deduplicated_and_survives_wake() {
+        let mut run = team();
+        let a = run.dispatch(1).unwrap();
+        for (i, name) in ["a", "b", "c", "d", "e", "f", "g", "h", "i", "b"]
+            .iter()
+            .enumerate()
+        {
+            call(
+                &mut run,
+                &a,
+                &i.to_string(),
+                "load_skill",
+                json!({"name":name}),
+            );
+        }
+        let wait = json!({"reason":"pending","seen_signal_seq":0,"timeout_s":5});
+        call(&mut run, &a, "wait", "wait", wait);
+        run.complete("A1", 1, true, String::new(), 1).unwrap();
+        let mut run: Run = serde_json::from_value(serde_json::to_value(run).unwrap()).unwrap();
+        let resumed = run.dispatch(6).unwrap();
+        assert_eq!(
+            resumed.loaded_skills,
+            ["c", "d", "e", "f", "g", "h", "i", "b"]
+        );
+        for op in ["list_skills", "load_skill"] {
+            assert_eq!(
+                run.apply("A1", 1, "old", op, json!({}), 6),
+                Err("stale_generation".into())
+            );
+        }
     }
 
     #[test]

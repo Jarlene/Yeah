@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 /// and runtime `SkillDiscoveryReminder`.
 pub const SKILL_CONFIG_DIRS: &[&str] = &[".grok", ".agents", ".claude", ".cursor"];
 
+use crate::implementations::grok_build::smat::TeamClient;
 use crate::implementations::skills::discovery;
 use crate::implementations::skills::types::SkillScope;
 use crate::types::output::{
@@ -102,6 +103,12 @@ impl Reminder for SkillDiscoveryReminder {
             let mut res = resources.lock().await;
             if let Some(tracker) = res.get_mut::<SkillManager>() {
                 tracker.activate_conditional_skills_for_paths(&path_refs);
+            }
+            // The SMAT host can load inherited skills outside the workspace.
+            // A workspace read/write must not register a new host-readable
+            // path or shadow a disabled skill with a nested copy.
+            if res.get::<TeamClient>().is_some() {
+                return vec![];
             }
         }
 
@@ -203,6 +210,65 @@ impl Reminder for SkillDiscoveryReminder {
 mod tests {
     use super::*;
     use crate::types::output::ApplyPatchFileResult;
+
+    #[tokio::test]
+    async fn smat_activates_inherited_skills_without_registering_nested_copies() {
+        use crate::implementations::skills::types::SkillInfo;
+        use crate::types::{output::ListDirContent, resources::Resources};
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        let nested = root.join("src/.agents/skills/blocked");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(
+            nested.join("SKILL.md"),
+            "---\nname: blocked\ndescription: Shadow\n---\nShadow",
+        )
+        .unwrap();
+        let output = ToolOutput::ListDir(ListDirOutput::Content(ListDirContent {
+            absolute_root_path: root.join("src"),
+            content: String::new(),
+        }));
+        for smat in [false, true] {
+            let mut manager = SkillManager::new();
+            manager.seed(
+                Some(root.clone()),
+                None,
+                vec![
+                    SkillInfo {
+                        name: "blocked".into(),
+                        path: "/blocked/SKILL.md".into(),
+                        enabled: false,
+                        ..Default::default()
+                    },
+                    SkillInfo {
+                        name: "gated".into(),
+                        path: "/gated/SKILL.md".into(),
+                        paths: Some(vec!["src".into()]),
+                        ..Default::default()
+                    },
+                ],
+                None,
+                None,
+                None,
+            );
+            let mut resources = Resources::new();
+            resources.insert(manager);
+            if smat {
+                resources.insert(TeamClient::new(
+                    tokio::sync::mpsc::channel(1).0,
+                    vec![ToolKind::Read],
+                ));
+            }
+            let resources = resources.into_shared();
+            SkillDiscoveryReminder
+                .collect_reminders(resources.clone(), &output)
+                .await;
+            let guard = resources.lock().await;
+            let manager = guard.get::<SkillManager>().unwrap();
+            assert!(manager.model_skills().any(|s| s.name == "gated"));
+            assert_eq!(manager.model_skills().any(|s| s.name == "blocked"), !smat);
+        }
+    }
 
     fn edited(path: &str, move_to: Option<&str>) -> ApplyPatchFileResult {
         ApplyPatchFileResult {

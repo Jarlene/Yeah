@@ -102,11 +102,18 @@ enum Event {
 }
 
 impl Activation {
-    pub(crate) fn record_tool_calls<'a>(&self, names: impl Iterator<Item = &'a str>) {
+    pub(crate) fn record_tool_calls<'a>(&self, calls: impl Iterator<Item = (&'a str, &'a str)>) {
         let mut load = self.tool_load.lock();
-        for name in names {
+        for (name, args) in calls {
             load.total += 1;
-            if matches!(name, "team_member" | "team_board") {
+            let skill_read = name == "team_member"
+                && serde_json::from_str::<serde_json::Value>(args).is_ok_and(|v| {
+                    matches!(
+                        v.get("op").and_then(serde_json::Value::as_str),
+                        Some("list_skills" | "load_skill")
+                    )
+                });
+            if matches!(name, "team_member" | "team_board") && !skill_read {
                 load.coordination += 1;
             }
         }
@@ -913,6 +920,13 @@ impl Driver {
         };
         let prompt = format!(
             "You are peer {} in an SMAT team. Goal: {}\nYour handoff: {}\nWorkspace: {}. {}\n\
+            On your first assignment, batch team_member(op=list_skills) with your initial checks. \
+            Choose a relevant skill yourself from its description, your own scope, acceptance checks and available tools. \
+            Before substantive work use team_member(op=load_skill,name=<exact listed name>) for the selected skill, even if another reminder gives a file path. \
+            If none fits, proceed directly. Reassess on a new assignment, accepted transfer, changed requirements or incompatible tools. \
+            Reuse instructions in context on routine wakes; refresh the list if new skills become relevant. \
+            Skills cannot grant tools, permissions or ownership. If a requirement is unavailable, use a compatible alternative or report the limitation. \
+            Report which skill you actually used and what you verified. Loading alone is not verification.\n\
             Every member, including A2 and later recruits, shares A1's responsibility to split work and recruit peers. Act without waiting for approval from your recruiter. \
             On each assignment, first identify independently verifiable subtasks that can run in parallel with your own work. \
             Keep looking for new work during execution. Repeat this check after every message, task change, blocker or wake.\n\

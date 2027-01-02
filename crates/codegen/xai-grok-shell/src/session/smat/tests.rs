@@ -542,11 +542,22 @@ async fn active_peer_receives_one_reminder_for_multiple_messages() {
         tool(&first, "read", json!({"op":"inbox"})).await;
         tool(&second, "more", json!({"op":"inbox"})).await;
 
-        first.record_tool_calls(["team_member", "team_board", "team_member"].into_iter());
+        first.record_tool_calls(
+            ["team_member", "team_board", "team_member"]
+                .into_iter()
+                .map(|name| (name, "{}")),
+        );
         assert!(!warned(&first, 6));
-        first.record_tool_calls(["read_file"; 7].into_iter());
+        first.record_tool_calls([("read_file", "{}"); 5].into_iter());
+        first.record_tool_calls(
+            [
+                ("team_member", r#"{"op":"list_skills"}"#),
+                ("team_member", r#"{"op":"load_skill","name":"qa"}"#),
+            ]
+            .into_iter(),
+        );
         assert!(!warned(&first, 6)); // Exactly 30% of ten calls.
-        first.record_tool_calls(["team_board"].into_iter());
+        first.record_tool_calls([("team_board", "{}")].into_iter());
         assert!(warned(&first, 6));
         assert!(!warned(&first, 7));
         for child in [a, b] {
@@ -609,6 +620,11 @@ async fn smat_host_runs_one_slot_with_recruiter_retirement_and_cold_wake() {
             let activation = host.activation(&spawn.id).unwrap();
             assert!(spawn.prompt.contains("directly to affected peers"));
             for instruction in [
+                "team_member(op=list_skills)",
+                "team_member(op=load_skill,name=<exact listed name>)",
+                "Reassess on a new assignment, accepted transfer",
+                "Reuse instructions in context on routine wakes",
+                "Skills cannot grant tools, permissions or ownership",
                 "shares A1's responsibility to split work and recruit peers",
                 "On each assignment, first identify independently verifiable subtasks",
                 "after every message, task change, blocker or wake",

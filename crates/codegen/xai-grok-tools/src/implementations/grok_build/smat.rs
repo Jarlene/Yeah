@@ -1,7 +1,12 @@
 //! Only the host may mint a member endpoint. Its receiver identifies the run,
 //! member and activation, so none of them are model-supplied arguments.
+use crate::implementations::skills::{
+    skill::{SubstitutionContext, apply_substitutions, load_skill_content},
+    types::SkillInfo,
+};
 use crate::registry::types::ToolServerConfig;
 use crate::types::output::ToolOutput;
+use crate::types::skill_discovery_tracker::SkillManager;
 use crate::types::tool::{ToolKind, ToolNamespace};
 use crate::types::tool_metadata::{ToolMetadata, shared_resources};
 use schemars::JsonSchema;
@@ -122,6 +127,14 @@ pub enum NoteKind {
 #[schemars(transform = tool_schema)]
 pub enum TeamMemberInput {
     List {},
+    ListSkills {},
+    LoadSkill {
+        /// Exact registered name returned by list_skills. Paths are not accepted.
+        name: String,
+        /// Optional numeric ID of a linked Markdown reference listed by load_skill.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reference: Option<u32>,
+    },
     Send {
         target: String,
         body: String,
@@ -234,6 +247,106 @@ pub enum TeamBoardInput {
     },
 }
 
+pub fn valid_skill_name(name: &str) -> bool {
+    name.len() <= 256
+        && !name.trim().is_empty()
+        && !name.contains(['/', '\\'])
+        && !name.chars().any(char::is_control)
+}
+
+// Only the registry supplies the path. Never run hooks, grant allowed_tools,
+// switch models or follow a caller-supplied path as part of a skill load.
+async fn skill_instructions(
+    skill: &SkillInfo,
+    reference: Option<u64>,
+) -> Result<String, ToolError> {
+    let unavailable = || ToolError::custom("skill_unavailable", "Cannot read registered skill");
+    let path = std::path::Path::new(&skill.path);
+    if skill.body.as_deref().is_none_or(str::is_empty) {
+        let meta = tokio::fs::symlink_metadata(path)
+            .await
+            .map_err(|_| unavailable())?;
+        if !path.is_absolute()
+            || !meta.is_file()
+            || meta.len() > super::read_file::READ_FILE_MAX_BYTES as u64
+        {
+            return Err(unavailable());
+        }
+    }
+    let mut body = load_skill_content(skill).await.map_err(|_| unavailable())?;
+    if body.trim().is_empty() {
+        return Err(unavailable());
+    }
+    apply_substitutions(
+        &mut body,
+        None,
+        &SubstitutionContext {
+            skill_dir: path.parent().and_then(|p| p.to_str()),
+            plugin_root: skill.plugin_root.as_deref(),
+            plugin_data: skill.plugin_data.as_deref(),
+            ..Default::default()
+        },
+    );
+    // Resolve only Markdown links explicitly named in this SKILL.md. A
+    // numeric selector cannot be used to probe arbitrary paths on the host.
+    let mut links = std::collections::BTreeSet::new();
+    if path.is_absolute()
+        && path.ends_with("SKILL.md")
+        && let Some(dir) = path.parent()
+    {
+        use pulldown_cmark::{Event, Parser, Tag};
+        for event in Parser::new(&body) {
+            if let Event::Start(Tag::Link { dest_url, .. }) = event {
+                let target = dir.join(dest_url.as_ref());
+                if let Ok(rel) = target.strip_prefix(dir)
+                    && rel.starts_with("references")
+                    && rel.extension().is_some_and(|ext| ext == "md")
+                    && rel.components().all(|part| matches!(part, std::path::Component::Normal(s) if !s.to_string_lossy().starts_with('.')))
+                {
+                    links.insert(rel.to_owned());
+                }
+            }
+        }
+        if let Some(index) = reference {
+            use crate::util::file_reader::{FileReadMode, FileReadOptions, read_file};
+            let rel = links.iter().nth(index as usize).ok_or_else(unavailable)?;
+            let root = dunce::canonicalize(dir).map_err(|_| unavailable())?;
+            let target = root.join(rel);
+            if dunce::canonicalize(&target).map_err(|_| unavailable())? != target {
+                return Err(unavailable());
+            }
+            let bytes = read_file(
+                &target,
+                FileReadOptions {
+                    mode: FileReadMode::BoundedComplete {
+                        max_bytes: super::read_file::READ_FILE_MAX_BYTES,
+                    },
+                    require_regular_file: true,
+                },
+            )
+            .await
+            .map_err(|_| unavailable())?;
+            body = String::from_utf8(bytes).map_err(|_| unavailable())?;
+        } else if !links.is_empty() {
+            body.push_str(
+                "\n\nLinked documents (load_skill with the same name and numeric reference):",
+            );
+            for (index, target) in links.iter().enumerate() {
+                body.push_str(&format!("\n{index} = {}", target.display()));
+            }
+        }
+    } else if reference.is_some() {
+        return Err(unavailable());
+    }
+    if super::read_file::exceeds_read_cap(&body) {
+        return Err(ToolError::custom(
+            "skill_too_large",
+            "Skill exceeds the read limit",
+        ));
+    }
+    Ok(body)
+}
+
 async fn dispatch(ctx: ToolCallContext, input: impl Serialize) -> Result<ToolOutput, ToolError> {
     let args =
         serde_json::to_value(input).map_err(|err| ToolError::invalid_arguments(err.to_string()))?;
@@ -243,12 +356,61 @@ async fn dispatch(ctx: ToolCallContext, input: impl Serialize) -> Result<ToolOut
         .ok_or_else(|| ToolError::invalid_arguments("missing team operation"))?
         .to_owned();
     let resources = shared_resources(&ctx)?;
-    let client = resources
-        .lock()
-        .await
-        .get::<TeamClient>()
-        .cloned()
-        .ok_or_else(|| ToolError::custom("forbidden", "no active team membership"))?;
+    let (client, skills) = {
+        let guard = resources.lock().await;
+        let client = guard
+            .get::<TeamClient>()
+            .cloned()
+            .ok_or_else(|| ToolError::custom("forbidden", "no active team membership"))?;
+        let skills = if matches!(op.as_str(), "list_skills" | "load_skill")
+            && client.allowed.contains(&ToolKind::Read)
+        {
+            guard
+                .get::<SkillManager>()
+                .into_iter()
+                .flat_map(SkillManager::model_skills)
+                .filter(|s| valid_skill_name(&s.dedup_key()))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        (client, skills)
+    };
+    // Resolve before recording a successful load. Deliver only after the
+    // driver validates this activation and acknowledges the metadata.
+    let extra = match op.as_str() {
+        "list_skills" => {
+            let list = skills
+                .into_iter()
+                .map(|s| {
+                    json!({
+                        "name": s.dedup_key(),
+                        "description": s.description,
+                        "when_to_use": s.when_to_use,
+                    })
+                })
+                .collect::<Vec<_>>();
+            Some(("skills", Value::Array(list)))
+        }
+        "load_skill" => {
+            let name = args
+                .get("name")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::invalid_arguments("missing skill name"))?;
+            let reference = args.get("reference").and_then(Value::as_u64);
+            let skill = skills
+                .iter()
+                .find(|s| s.dedup_key() == name)
+                .ok_or_else(|| {
+                    ToolError::custom("skill_unavailable", "Use an exact name from list_skills")
+                })?;
+            Some((
+                "instructions",
+                Value::String(skill_instructions(skill, reference).await?),
+            ))
+        }
+        _ => None,
+    };
     let (reply, result) = oneshot::channel();
     client
         .sender
@@ -266,10 +428,16 @@ async fn dispatch(ctx: ToolCallContext, input: impl Serialize) -> Result<ToolOut
                 ToolError::custom("stale_generation", "team member inactive")
             }
         })?;
-    let response = result
+    let mut response = result
         .await
         .map_err(|_| ToolError::custom("interrupted", "team request acknowledgement lost"))?
         .map_err(|message| ToolError::custom("team_error", message))?;
+    if let Some((key, value)) = extra {
+        response
+            .as_object_mut()
+            .ok_or_else(|| ToolError::custom("team_error", "Invalid skill acknowledgement"))?
+            .insert(key.into(), value);
+    }
     Ok(ToolOutput::Text(response.to_string().into()))
 }
 
@@ -331,8 +499,12 @@ team_tool!(
     "team_member",
     "REQUIRED: op. For recruit, use handoff instead of body. Examples:\n\
      {\"op\":\"recruit\",\"handoff\":\"Test the parser\"}\n\
+     {\"op\":\"list_skills\"}\n\
+     {\"op\":\"load_skill\",\"name\":\"code-review\"}\n\
      {\"op\":\"send\",\"target\":\"A2\",\"body\":\"Is the API ready?\"}",
     "Only wait and retire require a separate turn. list() shows peers, states, claims, offers, capacity and your watches. \
+     On new or changed assignments, review list_skills() descriptions and use load_skill(name) only when relevant. \
+     Use the exact listed name. For linked documents use load_skill(name, reference) with a returned numeric ID. Skills never grant tool permissions. \
      send(target, body, cc?) wakes waiting recipients. Target a peer ID, team for all reachable peers except yourself, \
      or topic:engine/api for peers watching a prefix of engine/api. Use cc for additional peer IDs. \
      Use target claim:<key> for the current owner of an active claim. Send affected peers a short summary and note ID. Keep full results on team_board. \
@@ -411,8 +583,19 @@ mod tests {
         assert_eq!(schema["type"], "object");
         assert_eq!(
             schema["properties"]["op"]["enum"],
-            json!(["list", "send", "inbox", "recruit", "wait", "wake", "retire"])
+            json!([
+                "list",
+                "list_skills",
+                "load_skill",
+                "send",
+                "inbox",
+                "recruit",
+                "wait",
+                "wake",
+                "retire"
+            ])
         );
+        assert_eq!(schema["properties"]["name"]["type"], "string");
         assert_eq!(
             generate_schema::<TeamBoardInput>()["properties"]["op"]["enum"],
             json!([
@@ -447,6 +630,26 @@ mod tests {
     }
 
     #[test]
+    fn smat_skill_calls_use_only_registered_name_arguments() {
+        for args in [
+            json!({"op":"list_skills"}),
+            json!({"op":"load_skill","name":"plugin:code-review"}),
+            json!({"op":"load_skill","name":"review","reference":0}),
+        ] {
+            let input: TeamMemberInput = serde_json::from_value(args.clone()).unwrap();
+            assert_eq!(serde_json::to_value(input).unwrap(), args);
+        }
+        for args in [
+            json!({"op":"list_skills","path":"."}),
+            json!({"op":"load_skill"}),
+            json!({"op":"load_skill","name":"code-review","path":"../SKILL.md"}),
+            json!({"op":"load_skill","name":"review","reference":"../secret.md"}),
+        ] {
+            assert!(serde_json::from_value::<TeamMemberInput>(args).is_err());
+        }
+    }
+
+    #[test]
     fn topic_and_cc_arguments_round_trip_without_changing_direct_messages() {
         for args in [
             json!({"op":"send","target":"A2","body":"Ready?"}),
@@ -461,6 +664,167 @@ mod tests {
             let input: TeamBoardInput = serde_json::from_value(args.clone()).unwrap();
             assert_eq!(serde_json::to_value(input).unwrap(), args);
             assert!(serde_json::from_value::<TeamBoardInput>(json!({"op":op})).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn smat_skill_references_stay_under_the_registered_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let refs = dir.path().join("references");
+        std::fs::create_dir(&refs).unwrap();
+        std::fs::write(refs.join("checks.md"), "Test the empty case.").unwrap();
+        std::fs::write(refs.join("private.md"), "not linked").unwrap();
+        std::fs::write(dir.path().join("secret.md"), "outside references").unwrap();
+        let path = dir.path().join("SKILL.md");
+        std::fs::write(
+            &path,
+            "[QA](references/checks.md) [no](references/../secret.md) [other](secret.md)",
+        )
+        .unwrap();
+        let skill = SkillInfo {
+            path: path.to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let body = skill_instructions(&skill, None).await.unwrap();
+        assert!(body.ends_with("0 = references/checks.md"));
+        assert_eq!(
+            skill_instructions(&skill, Some(0)).await.unwrap(),
+            "Test the empty case."
+        );
+        assert!(skill_instructions(&skill, Some(1)).await.is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(refs.join("checks.md")).unwrap();
+            std::os::unix::fs::symlink("../secret.md", refs.join("checks.md")).unwrap();
+            assert!(skill_instructions(&skill, Some(0)).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn smat_only_delivers_eligible_skill_bodies_after_host_ack() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("SKILL.md");
+        std::fs::write(&path, "---\nname: review\n---\nCheck edge cases.").unwrap();
+        let skill = |name: &str| SkillInfo {
+            name: name.into(),
+            path: format!("builtin://{name}"),
+            description: "Review changes".into(),
+            body: Some("Private instructions".into()),
+            ..Default::default()
+        };
+        let mut manager = SkillManager::default();
+        manager.seed(
+            None,
+            None,
+            vec![
+                SkillInfo {
+                    path: path.to_string_lossy().into_owned(),
+                    plugin_name: Some("qa".into()),
+                    has_user_specified_description: true,
+                    body: None,
+                    ..skill("review")
+                },
+                SkillInfo {
+                    enabled: false,
+                    ..skill("disabled")
+                },
+                SkillInfo {
+                    disable_model_invocation: true,
+                    ..skill("manual")
+                },
+                SkillInfo {
+                    paths: Some(vec!["*.rs".into()]),
+                    ..skill("conditional")
+                },
+                skill("builtin"),
+            ],
+            None,
+            None,
+            None,
+        );
+        let (sender, mut receiver) = mpsc::channel(1);
+        let mut resources = Resources::new();
+        resources.insert(manager);
+        resources.insert(TeamClient::new(sender, vec![ToolKind::Read]));
+        let resources = resources.into_shared();
+        let invoke = |args| {
+            TeamMemberTool.run(
+                test_ctx_with_call_id(resources.clone(), "skill-call"),
+                serde_json::from_value(args).unwrap(),
+            )
+        };
+        let serve = async {
+            for args in [
+                json!({"op":"list_skills"}),
+                json!({"op":"load_skill","name":"qa:review"}),
+                json!({"op":"load_skill","name":"builtin"}),
+            ] {
+                let request = receiver.recv().await.unwrap();
+                assert_eq!(request.args, args);
+                let reply = if args["name"] == "builtin" {
+                    Err("stale_generation".into())
+                } else {
+                    Ok(json!({}))
+                };
+                request.reply.send(reply).unwrap();
+            }
+        };
+        let exercise = async {
+            let ToolOutput::Text(list) = invoke(json!({"op":"list_skills"})).await.unwrap() else {
+                panic!()
+            };
+            let visible: Value = serde_json::from_str(&list.text).unwrap();
+            assert_eq!(visible["skills"].as_array().unwrap().len(), 2);
+            assert_eq!(visible["skills"][0]["name"], "qa:review");
+            assert!(!list.text.contains("SKILL.md") && !list.text.contains("Private instructions"));
+            let load = |name: &str| invoke(json!({"op":"load_skill","name":name}));
+            let ToolOutput::Text(loaded) = load("qa:review").await.unwrap() else {
+                panic!()
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&loaded.text).unwrap()["instructions"],
+                "Check edge cases."
+            );
+            assert!(load("builtin").await.is_err());
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::join!(exercise, serve);
+        })
+        .await
+        .unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let rejected = async {
+            for name in [
+                "disabled",
+                "manual",
+                "conditional",
+                "review",
+                "../SKILL.md",
+                "qa:review",
+                "missing",
+            ] {
+                assert!(
+                    invoke(json!({"op":"load_skill","name":name}))
+                        .await
+                        .is_err()
+                );
+            }
+            resources
+                .lock()
+                .await
+                .get_mut::<TeamClient>()
+                .unwrap()
+                .allowed
+                .clear();
+            assert!(
+                invoke(json!({"op":"load_skill","name":"builtin"}))
+                    .await
+                    .is_err()
+            );
+        };
+        tokio::select! {
+            () = rejected => (),
+            request = receiver.recv() => panic!("invalid load reached host: {request:?}"),
         }
     }
 

@@ -44,6 +44,21 @@ max_attempts = 36
 - SMAT 不限制团队运行总时长和累计 token。旧配置和检查点中的总时长、截止时间和 `total_tokens` 会被忽略，已结束的运行仍保持终态。`/smat status` 仍显示累计用量。并发数、累计人数、尝试次数和模型原有的单次请求限制继续生效。要主动结束运行，请使用 `/smat stop`。
 - [运行时](../crates/codegen/xai-grok-shell/src/session/smat.rs)、[状态机](../crates/codegen/xai-grok-shell/src/session/smat/state.rs)、[隔离集成](../crates/codegen/xai-grok-shell/src/session/smat/integration.rs)、[工具协议](../crates/codegen/xai-grok-tools/src/implementations/grok_build/smat.rs) 和 [原生回环测试](../crates/codegen/xai-grok-shell/src/agent/subagent/smat_e2e.rs) 是主要入口。执行 `python3 scripts/smat_benchmark.py --help` 查看离线评估输入格式，执行 `--self-test` 验证统计逻辑。
 
+### 成员自主选择 Skill
+
+启动方式不变。成员首次接到任务时，通过 `team_member` 查询当前可用的技能，结合自己的职责、验收条件和工具权限选择。没有合适的技能就直接工作。接手其他任务、验收目标变化或工具不兼容时重新评估。普通唤醒时沿用上下文中仍适用的说明。具体选择由成员模型决定。
+
+例如，接手接口检查的成员可以依次调用以下操作。技能名以当前目录返回的值为准。
+
+```jsonl
+{"op":"list_skills"}
+{"op":"load_skill","name":"qa:interface-check"}
+```
+
+目录沿用会话的 SkillManager，遵守项目可信范围、启用状态、`disable-model-invocation` 和按路径激活的条件。成员访问文件可以激活继承的条件技能，不能把工作区内新发现的文件注册为宿主可读取的技能。没有文件读取权限时，目录为空。加载技能不会启用额外工具、修改审批规则或自动运行脚本。若 `SKILL.md` 显式链接同目录下 `references/` 内的 Markdown 文档，成员可以在 `load_skill` 中附加返回的数字编号 `reference` 读取该文档。宿主拒绝任意路径、越界链接和通过符号链接跳转的文档。
+
+`/smat status` 和 `team_member(list)` 显示每个成员最近成功加载的最多八个不同技能，最近一次在末尾。历史跨唤醒保留。技能正文和目录只随工具结果交给调用者，团队检查点只记加载元数据。实际采用的技能和验证证据应在成员交付报告中单独说明。
+
 ### 故障处理和恢复
 
 普通启动在只有只读工具时会检查常见开发指令的开头，如“开发”“实现”“修复”和 `implement`。命中时在招募前报告缺失权限。只需调研时显式使用 `--read-only`。该检查不能识别所有自然语言目标，启动信息中的实际权限仍需留意。
@@ -164,7 +179,7 @@ A2 恢复后调用 `{"op":"inbox"}` 查看答复。默认返回发给本人的�
 
 ## 任务动态再分配
 
-每次启动的首轮及之后每隔 5 个工具轮次，主机检查协调负载。全队累计至少 8 条收件记录且本人占比超过 50%，或本人本次启动已提交至少 10 个工具调用且 `team_member` 与 `team_board` 合计占比超过 30%，会提示将汇总、跟进与失败处理交给组长或空闲成员。提示不会强制变更认领关系。
+每次启动的首轮及之后每隔 5 个工具轮次，主机检查协调负载。全队累计至少 8 条收件记录且本人占比超过 50%，或本人本次启动已提交至少 10 个工具调用且 `team_member` 与 `team_board` 的协调操作合计占比超过 30%，会提示将汇总、跟进与失败处理交给组长或空闲成员。查询和加载 Skill 计入工具总数，不计入协调操作。提示不会强制变更认领关系。
 
 未完成的认领重新开放时，主机把交接说明发给一位候选人，同时向订阅了该任务键的其他同伴发送包含编号和版本的提醒。候选人不会收到重复通知。
 
@@ -317,7 +332,9 @@ max_attempts = 36
 
 | 工具操作 | 必填参数及可选项 | 成功后返回 |
 |---|---|---|
-| `team_member(list)` | 无 | 本人 ID、成员名册、各自的认领编号、可接手任务、可联系状态、本人信号序号和未读标记 |
+| `team_member(list)` | 无 | 本人 ID、成员名册、各自的认领编号与 `loaded_skills`、可接手任务、可联系状态、本人信号序号和未读标记 |
+| `team_member(list_skills)` | 无 | `skills` 包含可选技能的注册名、描述和适用场景 |
+| `team_member(load_skill)` | `name`，可选数字编号 `reference` | `instructions` 返回所选技能或链接文档的内容 |
 | `team_member(send)` | `target, body` | `message_id, from, target, state, signal_seq`，序号属于收件人 |
 | `team_member(inbox)` | 可选 `after_id` | 本人消息、读取位置、信号序号及近期唤醒原因 |
 | `team_member(recruit)` | `handoff` 含目标、边界、验收条件；`context=fresh 或 inherit`；可附 `claim_key` | `member_id, state, revision`。表示已接纳，启动失败另发事件 |
